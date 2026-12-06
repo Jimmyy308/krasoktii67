@@ -26,6 +26,7 @@
         <button type="button" class="btn btn-secondary btn-sm" id="music-toggle-btn">🔇 Музыка: выкл</button>
       </div>
     </div>
+    <div class="top-garland" aria-hidden="true" id="top-garland"></div>
   </header>
 
   <main class="container main-content" id="app">
@@ -41,6 +42,26 @@
       <button type="button" class="link-btn footer-admin-btn" id="open-admin-btn">⚙️ Админ</button>
     </div>
   </footer>
+
+  <!-- Лягушка-пасхалка -->
+  <button type="button" class="frog-easter-btn" id="frog-easter-btn" title="Ква! Нажми на лягушку">🐸</button>
+
+  <!-- Полноэкранная пасхалка с общим фото и сердечками -->
+  <div class="easter-overlay" id="easter-overlay" hidden>
+    <div class="easter-hearts-layer" id="easter-hearts-layer" aria-hidden="true"></div>
+    <div class="easter-modal">
+      <button type="button" class="easter-close-x" id="easter-close-x" aria-label="Закрыть">✕</button>
+      <img src="./photos/group_bg.jpg" alt="Любимые красотки" class="easter-photo" />
+      <div class="easter-caption">💚 Любимые красотки • С наступающим Новым годом!</div>
+      <button type="button" class="btn btn-festive btn-sm" id="easter-close-btn">← Вернуться назад</button>
+    </div>
+  </div>
+
+  <!-- Полноэкранный БУМ-эффект для Короля и Королевы -->
+  <div class="boom-overlay" id="boom-overlay" hidden aria-hidden="true">
+    <div class="boom-flash"></div>
+    <div class="boom-content" id="boom-content"></div>
+  </div>
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 

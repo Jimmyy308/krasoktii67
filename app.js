@@ -32,6 +32,14 @@ const openAdminBtn = document.getElementById("open-admin-btn");
 const snowLayerEl = document.getElementById("snow-layer");
 const confettiLayerEl = document.getElementById("confetti-layer");
 const toastContainerEl = document.getElementById("toast-container");
+const topGarlandEl = document.getElementById("top-garland");
+const frogEasterBtn = document.getElementById("frog-easter-btn");
+const easterOverlayEl = document.getElementById("easter-overlay");
+const easterHeartsLayerEl = document.getElementById("easter-hearts-layer");
+const easterCloseXBtn = document.getElementById("easter-close-x");
+const easterCloseBtn = document.getElementById("easter-close-btn");
+const boomOverlayEl = document.getElementById("boom-overlay");
+const boomContentEl = document.getElementById("boom-content");
 
 const state = {
   screen: "welcome", // "welcome" | "pick" | "confirm" | "spinning" | "result" | "admin"
@@ -417,7 +425,92 @@ const AudioEngine = (() => {
     });
   }
 
-  return { startMusic, stopMusic, toggleMusic, playTick, playSplash, playRevealFanfare };
+  function playFrogRibbit() {
+    const c = ensureContext();
+    if (!c) return;
+    [0, 0.19].forEach((offset, idx) => {
+      const start = c.currentTime + offset;
+      const osc = c.createOscillator();
+      const filter = c.createBiquadFilter();
+      const gain = c.createGain();
+
+      osc.type = "sawtooth";
+      const base = idx === 0 ? 150 : 180;
+      osc.frequency.setValueAtTime(base, start);
+      osc.frequency.exponentialRampToValueAtTime(base * 1.65, start + 0.06);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.78, start + 0.14);
+
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(520, start);
+      filter.Q.setValueAtTime(3.2, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.16, start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.15);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(c.destination);
+
+      osc.start(start);
+      osc.stop(start + 0.16);
+    });
+  }
+
+  function playLineTension() {
+    const c = ensureContext();
+    if (!c) return;
+    const now = c.currentTime;
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(620 + Math.random() * 220, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.055);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(now);
+    osc.stop(now + 0.07);
+  }
+
+  function playRoyalBoom() {
+    const c = ensureContext();
+    if (!c) return;
+    const now = c.currentTime;
+
+    // Deep impact boom
+    const sub = c.createOscillator();
+    const subGain = c.createGain();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(115, now);
+    sub.frequency.exponentialRampToValueAtTime(34, now + 0.55);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.32, now + 0.02);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+    sub.connect(subGain);
+    subGain.connect(c.destination);
+    sub.start(now);
+    sub.stop(now + 0.68);
+
+    // Bright royal chime chord
+    [N.C5, N.E5, N.G5, N.C5 * 2].forEach((freq, idx) => {
+      setTimeout(() => playBellNote(freq, 0.9, 0.13), idx * 55);
+    });
+  }
+
+  return {
+    startMusic,
+    stopMusic,
+    toggleMusic,
+    playTick,
+    playSplash,
+    playRevealFanfare,
+    playFrogRibbit,
+    playLineTension,
+    playRoyalBoom
+  };
 })();
 
 function updateMusicButton() {
@@ -455,6 +548,161 @@ function initSnow() {
     flake.style.animationDelay = `${-Math.random() * 12}s`;
     snowLayerEl.appendChild(flake);
   }
+}
+
+function initTopGarland() {
+  if (!topGarlandEl) return;
+  const count = 26;
+  topGarlandEl.innerHTML = "";
+  for (let i = 0; i < count; i++) {
+    const bulb = document.createElement("span");
+    bulb.className = "fairy-bulb";
+    topGarlandEl.appendChild(bulb);
+  }
+}
+
+let easterHeartTimer = null;
+
+function openFrogEasterEgg() {
+  AudioEngine.playFrogRibbit();
+  if (!easterOverlayEl || !easterHeartsLayerEl) return;
+
+  easterOverlayEl.hidden = false;
+  easterHeartsLayerEl.innerHTML = "";
+
+  const hearts = ["❤️", "💖", "💕", "💗", "💛", "💚"];
+
+  function spawnHeart() {
+    if (easterOverlayEl.hidden) return;
+    const h = document.createElement("span");
+    h.className = "floating-heart";
+    h.textContent = hearts[Math.floor(Math.random() * hearts.length)];
+    h.style.left = `${4 + Math.random() * 92}%`;
+    h.style.fontSize = `${18 + Math.random() * 22}px`;
+    h.style.setProperty("--h-drift", `${(Math.random() - 0.5) * 90}px`);
+    const dur = 2.6 + Math.random() * 1.6;
+    h.style.animationDuration = `${dur}s`;
+    easterHeartsLayerEl.appendChild(h);
+    setTimeout(() => {
+      if (h.parentNode) h.remove();
+    }, dur * 1000 + 100);
+  }
+
+  for (let i = 0; i < 14; i++) {
+    setTimeout(spawnHeart, i * 80);
+  }
+
+  if (easterHeartTimer) clearInterval(easterHeartTimer);
+  easterHeartTimer = setInterval(spawnHeart, 240);
+}
+
+function closeFrogEasterEgg() {
+  if (easterHeartTimer) {
+    clearInterval(easterHeartTimer);
+    easterHeartTimer = null;
+  }
+  if (easterOverlayEl) {
+    easterOverlayEl.hidden = true;
+  }
+  if (easterHeartsLayerEl) {
+    easterHeartsLayerEl.innerHTML = "";
+  }
+}
+
+function initFrogEasterEgg() {
+  if (frogEasterBtn) {
+    frogEasterBtn.addEventListener("click", () => {
+      openFrogEasterEgg();
+    });
+  }
+  if (easterCloseXBtn) {
+    easterCloseXBtn.addEventListener("click", closeFrogEasterEgg);
+  }
+  if (easterCloseBtn) {
+    easterCloseBtn.addEventListener("click", closeFrogEasterEgg);
+  }
+  if (easterOverlayEl) {
+    easterOverlayEl.addEventListener("click", (e) => {
+      if (e.target === easterOverlayEl || e.target === easterHeartsLayerEl) {
+        closeFrogEasterEgg();
+      }
+    });
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && easterOverlayEl && !easterOverlayEl.hidden) {
+      closeFrogEasterEgg();
+    }
+  });
+}
+
+const BOOM_THEMES = {
+  king: {
+    icon: "👑",
+    headline: "БУМ! КОРОЛЬ ЭТОГО БОЛОТА!",
+    badgeClass: "is-royal"
+  },
+  queen: {
+    icon: "👑",
+    headline: "БУМ! КОРОЛЕВА БОЛОТА!",
+    badgeClass: "is-royal"
+  },
+  coach: {
+    icon: "🏋️‍♂️",
+    headline: "БУМ! ТРЕНИРОВКА НАЧАЛАСЬ!",
+    badgeClass: "is-coach"
+  },
+  hot: {
+    icon: "🔥",
+    headline: "БУМ! ОСТОРОЖНО, ГОРЯЧО!",
+    badgeClass: "is-hot"
+  },
+  vibe: {
+    icon: "✨",
+    headline: "БУМ! ВАЙБ НА МАКСИМУМЕ!",
+    badgeClass: "is-vibe"
+  },
+  gold: {
+    icon: "🪙",
+    headline: "БУМ! ЗОЛОТОЙ ДЖЕКПОТ!",
+    badgeClass: "is-gold"
+  },
+  bbq: {
+    icon: "🍖",
+    headline: "БУМ! ЗАПАХЛО ШАШЛЫКОМ!",
+    badgeClass: "is-bbq"
+  },
+  medic: {
+    icon: "🩺",
+    headline: "БУМ! АЙБОЛИТ В ДЕЛЕ!",
+    badgeClass: "is-medic"
+  }
+};
+
+let boomTimer = null;
+
+function triggerRoyalBoom(person) {
+  const theme = BOOM_THEMES[person?.boom];
+  if (!theme || !boomOverlayEl || !boomContentEl) return;
+  if (boomTimer) {
+    clearTimeout(boomTimer);
+    boomTimer = null;
+  }
+
+  boomOverlayEl.className = `boom-overlay is-${person.boom}`;
+  boomContentEl.innerHTML = `
+    <div class="boom-crown">${theme.icon}</div>
+    <div class="boom-headline">${escapeHtml(theme.headline)}</div>
+    <div class="boom-sub">${escapeHtml(person.title || person.name)}</div>
+  `;
+
+  boomOverlayEl.hidden = false;
+  AudioEngine.playRoyalBoom();
+
+  boomTimer = setTimeout(() => {
+    boomOverlayEl.hidden = true;
+    boomOverlayEl.className = "boom-overlay";
+    boomContentEl.innerHTML = "";
+  }, 1750);
 }
 
 function launchConfetti() {
@@ -555,6 +803,9 @@ function getRosterList() {
   return PARTICIPANTS.map((p, order) => ({
     id: p.id,
     name: p.name,
+    title: p.title || "",
+    boom: p.boom || "",
+    specialStyle: p.specialStyle || "",
     photo: p.photo || "",
     photoPos: p.photoPos || "center 25%",
     music: p.music || "",
@@ -783,9 +1034,37 @@ function renderEmptyRosterScreen() {
   `;
 }
 
-/* ---------------- Welcome Screen ---------------- */
+/* ---------------- Welcome Screen + Countdown ---------------- */
+
+let countdownTimer = null;
+
+function stopCountdownTimer() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function formatNewYearCountdown() {
+  const now = new Date();
+  const nextYear = now.getFullYear() + 1;
+  const target = new Date(nextYear, 0, 1, 0, 0, 0);
+  const diff = Math.max(0, target.getTime() - now.getTime());
+
+  const totalSec = Math.floor(diff / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+
+  return `⏳ До Нового ${nextYear} года: ${days} дн • ${String(hours).padStart(2, "0")}:${String(
+    mins
+  ).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
 
 function renderWelcomeScreen() {
+  stopCountdownTimer();
+
   appEl.innerHTML = `
     <div class="welcome-card">
       <div class="garland" aria-hidden="true">
@@ -796,6 +1075,11 @@ function renderWelcomeScreen() {
       <div class="welcome-emoji">🎅🎁</div>
       <h1>${escapeHtml(DEFAULT_TITLE)}</h1>
       <p class="welcome-subtitle">${escapeHtml(DEFAULT_GREETING)}</p>
+
+      <div class="welcome-info-row">
+        <span class="ny-countdown-pill" id="ny-countdown">${escapeHtml(formatNewYearCountdown())}</span>
+        <span class="budget-pill">💰 Бюджет подарка: от 500 до 1 000 ₽</span>
+      </div>
 
       <div class="welcome-cta-wrap">
         <button type="button" class="btn btn-festive btn-lg" id="enter-with-music-btn">
@@ -808,13 +1092,24 @@ function renderWelcomeScreen() {
     </div>
   `;
 
+  countdownTimer = setInterval(() => {
+    const el = document.getElementById("ny-countdown");
+    if (!el) {
+      stopCountdownTimer();
+      return;
+    }
+    el.textContent = formatNewYearCountdown();
+  }, 1000);
+
   document.getElementById("enter-with-music-btn").addEventListener("click", () => {
+    stopCountdownTimer();
     unlockPersonAudio();
     AudioEngine.startMusic();
     proceedFromWelcome(true);
   });
 
   document.getElementById("enter-silent-btn").addEventListener("click", () => {
+    stopCountdownTimer();
     unlockPersonAudio();
     proceedFromWelcome(false);
   });
@@ -896,17 +1191,19 @@ async function proceedFromWelcome(allowMusic = true) {
 /* ---------------- Pick Name + Photo Screen ---------------- */
 
 function renderPickScreen() {
+  stopCountdownTimer();
   const roster = getRosterList();
   const claimedCount = roster.filter((p) => p.claimed).length;
+  const remainingCount = roster.length - claimedCount;
 
   appEl.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">Кто ты? Нажми на себя</h2>
-          <p class="card-subtitle">Выбери свою карточку, чтобы узнать, кому даришь подарок.</p>
+          <p class="card-subtitle">Выбери свою карточку, чтобы сходить на рыбалку (уже сходили: ${claimedCount} из ${roster.length}).</p>
         </div>
-        <span class="pill pill-green">Открыли: ${claimedCount} из ${roster.length}</span>
+        <span class="pill pill-green">🐸 В болоте осталось: ${remainingCount} из ${roster.length}</span>
       </div>
 
       <div class="names-grid">
@@ -919,7 +1216,7 @@ function renderPickScreen() {
               ${renderPhotoFrameHtml(p, "photo-card")}
               <div>
                 <div class="name-tile-title">${escapeHtml(p.name)}</div>
-                <div class="name-tile-sub">${p.claimed ? "✓ Уже открыл(а)" : "Нажми, чтобы крутить"}</div>
+                <div class="name-tile-sub">${p.claimed ? "✓ Уже вытянул(а)" : "Нажми, чтобы закинуть удочку"}</div>
               </div>
             </button>
           `
@@ -1033,10 +1330,13 @@ async function startSpinForPerson(person) {
 
     state.screen = "spinning";
     await runSwampFishingAnimation(person.name, targetPerson, () => {
+      if (targetPerson.boom) {
+        triggerRoyalBoom(targetPerson);
+      } else if (!targetPerson.music) {
+        AudioEngine.playRevealFanfare();
+      }
       if (targetPerson.music) {
         playPersonMusic(targetPerson);
-      } else {
-        AudioEngine.playRevealFanfare();
       }
       launchConfetti();
     });
@@ -1118,6 +1418,11 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
         <div class="swamp-catch-card" id="swamp-catch-card">
           ${renderPhotoFrameHtml(finalTarget, "photo-hero")}
           <div class="swamp-catch-name">${escapeHtml(finalTarget.name)}</div>
+          ${
+            finalTarget.title
+              ? `<div class="swamp-catch-title">${escapeHtml(finalTarget.title)}</div>`
+              : ""
+          }
         </div>
       </div>
 
@@ -1132,12 +1437,13 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
 
   return new Promise((resolve) => {
     AudioEngine.playSplash();
+    setTimeout(() => AudioEngine.playFrogRibbit(), 180);
 
     // Start biting phase
     setTimeout(() => {
       stageEl.classList.remove("is-casting");
       stageEl.classList.add("is-biting");
-      statusEl.textContent = "Опа! Клюёт!! Кто там в воде?!";
+      statusEl.textContent = "Опа! Клюёт!! Леска натягивается...";
 
       const biteDelays = [90, 95, 105, 115, 130, 150, 175, 200, 230, 260];
       let step = 0;
@@ -1147,21 +1453,22 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
           const picked = candidates[Math.floor(Math.random() * candidates.length)];
           glimpsePhotoEl.innerHTML = renderPhotoFrameHtml(picked, "photo-sm");
           glimpseNameEl.textContent = picked.name;
-          AudioEngine.playTick();
+          if (step % 2 === 0) AudioEngine.playLineTension();
+          else AudioEngine.playTick();
           setTimeout(cycleGlimpse, biteDelays[step++]);
         } else {
           // Pull up the caught person!
           stageEl.classList.remove("is-biting");
           stageEl.classList.add("is-pulling", "is-caught");
-          statusEl.textContent = `🎉 ВЫТАЩИЛИ! Тебе выпал(а): ${finalTarget.name}!`;
+          statusEl.textContent = `🎉 ВЫТАЩИЛИ! ${finalTarget.name}!`;
           AudioEngine.playSplash();
           if (typeof onCatchReveal === "function") onCatchReveal();
-          setTimeout(resolve, 1450);
+          setTimeout(resolve, finalTarget.boom ? 1950 : 1450);
         }
       }
 
       cycleGlimpse();
-    }, 650);
+    }, 680);
   });
 }
 
@@ -1180,16 +1487,27 @@ function renderResultScreen(justRevealed = false) {
     roster.find((p) => p.id === data.targetId) || {
       id: data.targetId,
       name: data.targetName,
+      title: "",
+      boom: "",
+      specialStyle: "",
       photo: "",
       music: ""
     };
+
+  const theme = BOOM_THEMES[targetPerson.boom];
+  const badgeClass = theme
+    ? `result-title-badge ${theme.badgeClass}`
+    : targetPerson.specialStyle === "medic"
+    ? "result-title-badge is-medic"
+    : "result-title-badge";
+  const windowThemeClass = targetPerson.boom ? `is-theme-${targetPerson.boom}` : "";
 
   appEl.innerHTML = `
     <div class="card roulette-card">
       <div class="pill pill-red" style="margin-bottom:10px">🎅 Для: ${escapeHtml(data.myName)}</div>
       <h2>Ты даришь подарок:</h2>
 
-      <div class="roulette-window">
+      <div class="roulette-window ${windowThemeClass}">
         ${
           state.hideTarget
             ? `<div class="roulette-name hidden-mask">🙈 Фото и имя скрыты</div>`
@@ -1198,6 +1516,12 @@ function renderResultScreen(justRevealed = false) {
               <div class="roulette-name ${justRevealed ? "pop" : ""}">${escapeHtml(
                 targetPerson.name
               )}</div>
+              ${
+                targetPerson.title
+                  ? `<div class="${badgeClass}">${escapeHtml(targetPerson.title)}</div>`
+                  : ""
+              }
+              <div class="result-budget-note">💰 Бюджет подарка: от 500 до 1 000 ₽</div>
               ${
                 targetPerson.music
                   ? `<div class="pill pill-music">🎵 Играет персональный трек</div>`
@@ -1394,5 +1718,7 @@ function renderAdminScreen() {
 /* ---------------- Boot ---------------- */
 
 initSnow();
+initTopGarland();
+initFrogEasterEgg();
 updateMusicButton();
 initApp();
