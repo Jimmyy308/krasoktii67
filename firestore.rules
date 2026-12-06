@@ -1,0 +1,42 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{roomId} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if true;
+
+      match /adminVault/{adminToken} {
+        allow get: if true;
+        allow list: if false;
+        allow create, update: if true;
+      }
+
+      match /participants/{participantId} {
+        allow read, create, update, delete: if true;
+      }
+
+      match /assignments/{pToken} {
+        allow get: if true;
+        allow list: if false;
+        allow create, update, delete: if true;
+      }
+
+      match /inboxes/{pToken} {
+        allow get: if true;
+        allow list: if false;
+        allow create, update, delete: if true;
+      }
+
+      match /chatStatus/{chatId} {
+        allow get: if true;
+        allow list: if false;
+        allow create, update: if true;
+      }
+
+      match /chats/{chatId}/messages/{msgId} {
+        allow read, create: if true;
+      }
+    }
+  }
+}
