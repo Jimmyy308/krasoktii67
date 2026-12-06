@@ -1,8 +1,8 @@
 :root {
   --bg: #0c221c;
   --bg-deep: #061410;
-  --cream: rgba(250, 246, 240, 0.9);
-  --surface: rgba(255, 255, 255, 0.96);
+  --cream: rgba(250, 246, 240, 0.82);
+  --surface: rgba(255, 255, 255, 0.92);
   --border: #e7ddd0;
   --border-strong: #d5c7b4;
   --text: #1c2421;
@@ -51,7 +51,7 @@ body {
   z-index: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(180deg, rgba(8, 26, 20, 0.48) 0%, rgba(10, 30, 24, 0.36) 50%, rgba(6, 18, 14, 0.68) 100%),
+    linear-gradient(180deg, rgba(6, 20, 15, 0.26) 0%, rgba(8, 24, 18, 0.2) 50%, rgba(6, 16, 12, 0.45) 100%),
     url('./photos/group_bg.jpg');
   background-size: cover;
   background-position: center 42%;
@@ -234,14 +234,15 @@ p {
   width: 100%;
   max-width: 780px;
   margin: 0 auto;
-  background: var(--cream);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(8, 24, 19, 0.38);
+  backdrop-filter: blur(2.5px);
+  -webkit-backdrop-filter: blur(2.5px);
   border-radius: var(--radius-lg);
-  padding: 54px 42px;
+  padding: 50px 40px;
   text-align: center;
-  box-shadow: var(--shadow-lg);
-  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  color: #fff;
 }
 
 .garland {
@@ -283,12 +284,16 @@ p {
 .welcome-card h1 {
   font-size: clamp(2rem, 5vw, 3.1rem);
   margin-bottom: 16px;
+  color: #ffe69e;
+  text-shadow: 0 3px 18px rgba(0, 0, 0, 0.8);
 }
 
 .welcome-subtitle {
   font-size: 1.12rem;
+  font-weight: 500;
   line-height: 1.65;
-  color: var(--text);
+  color: rgba(255, 255, 255, 0.96);
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
   max-width: 620px;
   margin: 0 auto 32px;
   white-space: pre-line;
@@ -305,8 +310,8 @@ p {
 .card {
   width: 100%;
   background: var(--cream);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: var(--radius-lg);
   padding: 36px 34px;

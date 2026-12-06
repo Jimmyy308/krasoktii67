@@ -801,7 +801,7 @@ function renderWelcomeScreen() {
         <button type="button" class="btn btn-festive btn-lg" id="enter-with-music-btn">
           ✨ Войти и включить музыку
         </button>
-        <button type="button" class="link-btn" id="enter-silent-btn" style="font-size:0.9rem;color:var(--text-muted)">
+        <button type="button" class="link-btn" id="enter-silent-btn" style="font-size:0.92rem;color:rgba(255,255,255,0.88);text-shadow:0 1px 6px rgba(0,0,0,0.8)">
           Войти без звука
         </button>
       </div>
