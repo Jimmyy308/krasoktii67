@@ -57,3 +57,11 @@ export const PARTICIPANTS = [
     music: "./music/veronika_melnikova.mp3"
   }
 ];
+
+// Парочки, которые не должны выпадать друг другу
+export const FORBIDDEN_PAIRS = [
+  ["anton_andreev", "yana_khasanova"],
+  ["vadim_mannaev", "veronika_melnikova"],
+  ["aleksandr_solomko", "marika_aznalina"],
+  ["ivan_nevskiy", "anastasiya_chikunova"]
+];

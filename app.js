@@ -10,7 +10,7 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
-import { PARTICIPANTS } from "./participants.js";
+import { PARTICIPANTS, FORBIDDEN_PAIRS } from "./participants.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const db = initializeFirestore(firebaseApp, {
@@ -23,7 +23,7 @@ const DEFAULT_ADMIN_SECRET = "krasotki";
 
 const DEFAULT_TITLE = "Тайный Санта";
 const DEFAULT_GREETING =
-  "Волшебство уже рядом! Нажми на своё фото и узнай, кому будешь дарить подарок.";
+  "Любимые красотки, уже скоро Новый Год и волшебство так же рядом.\nПора выбрать, кто кому будет дарить подарки!\n\nОбнял, приподнял — ИИ Антона А.А.";
 
 const appEl = document.getElementById("app");
 const brandTitleEl = document.getElementById("brand-title");
@@ -488,21 +488,43 @@ function shuffleArray(arr) {
   return copy;
 }
 
-function computeBijectionPairs(participants) {
+function computeBijectionPairs(participants, forbiddenPairs = FORBIDDEN_PAIRS) {
   const n = participants.length;
   if (n < 2) {
     throw new Error("Нужно минимум 2 участника.");
   }
 
+  const indexById = new Map(participants.map((p, idx) => [p.id, idx]));
+  const forbidden = Array.from({ length: n }, (_, i) => new Set([i]));
+
+  for (const [idA, idB] of forbiddenPairs) {
+    const idxA = indexById.get(idA);
+    const idxB = indexById.get(idB);
+    if (idxA !== undefined && idxB !== undefined && idxA !== idxB) {
+      forbidden[idxA].add(idxB);
+      forbidden[idxB].add(idxA);
+    }
+  }
+
+  const allowed = Array.from({ length: n }, (_, i) => {
+    const list = [];
+    for (let j = 0; j < n; j++) {
+      if (!forbidden[i].has(j)) list.push(j);
+    }
+    return list;
+  });
+
   const enforceNoMutual = n >= 3;
-  const indices = Array.from({ length: n }, (_, i) => i);
+  const order = shuffleArray(Array.from({ length: n }, (_, i) => i)).sort(
+    (a, b) => allowed[a].length - allowed[b].length
+  );
   const used = new Array(n).fill(false);
   const assignment = new Array(n).fill(-1);
 
   function backtrack(step) {
     if (step === n) return true;
-    const giverIdx = step;
-    const candidates = shuffleArray(indices.filter((r) => r !== giverIdx && !used[r]));
+    const giverIdx = order[step];
+    const candidates = shuffleArray(allowed[giverIdx].filter((r) => !used[r]));
 
     for (const recipientIdx of candidates) {
       if (enforceNoMutual && assignment[recipientIdx] === giverIdx) {
@@ -518,7 +540,7 @@ function computeBijectionPairs(participants) {
   }
 
   if (!backtrack(0)) {
-    throw new Error("Не удалось распределить участников.");
+    throw new Error("Не удалось распределить участников с текущими ограничениями.");
   }
 
   return assignment.map((recipientIdx, giverIdx) => ({
@@ -542,8 +564,11 @@ function getRosterList() {
 }
 
 async function computeRosterSignature() {
-  const canonical = PARTICIPANTS.map((p) => `${p.id}:${p.name}`).join("|");
-  return sha256Hex(canonical);
+  const peoplePart = PARTICIPANTS.map((p) => `${p.id}:${p.name}`).join("|");
+  const pairsPart = FORBIDDEN_PAIRS.map(([a, b]) => [a, b].sort().join("-"))
+    .sort()
+    .join(",");
+  return sha256Hex(`${peoplePart}##${pairsPart}`);
 }
 
 function withTimeout(promise, ms = 12000, message = "Превышено время ожидания ответа от Firebase (проверь интернет или VPN).") {

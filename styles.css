@@ -1,8 +1,8 @@
 :root {
   --bg: #0c221c;
   --bg-deep: #061410;
-  --cream: #faf6f0;
-  --surface: #ffffff;
+  --cream: rgba(250, 246, 240, 0.9);
+  --surface: rgba(255, 255, 255, 0.96);
   --border: #e7ddd0;
   --border-strong: #d5c7b4;
   --text: #1c2421;
@@ -31,21 +31,31 @@ html,
 body {
   margin: 0;
   padding: 0;
-  min-height: 100%;
 }
 
 body {
+  min-height: 100vh;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  background-color: var(--bg);
-  background-image:
-    radial-gradient(circle at 18% 12%, rgba(224, 163, 46, 0.14) 0%, transparent 45%),
-    radial-gradient(circle at 84% 18%, rgba(198, 54, 55, 0.16) 0%, transparent 42%),
-    linear-gradient(180deg, var(--bg) 0%, var(--bg-deep) 100%);
+  background-color: var(--bg-deep);
   color: var(--text);
   line-height: 1.55;
   display: flex;
   flex-direction: column;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Fullscreen group photo background */
+.bg-photo {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(180deg, rgba(8, 26, 20, 0.48) 0%, rgba(10, 30, 24, 0.36) 50%, rgba(6, 18, 14, 0.68) 100%),
+    url('./photos/group_bg.jpg');
+  background-size: cover;
+  background-position: center 42%;
+  filter: saturate(1.06);
 }
 
 h1, h2, h3, .display-font {
@@ -62,9 +72,9 @@ p {
 
 .container {
   width: 100%;
-  max-width: 880px;
+  max-width: 1140px;
   margin: 0 auto;
-  padding: 0 16px;
+  padding: 0 24px;
 }
 
 /* Snow & Confetti */
@@ -187,8 +197,9 @@ p {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding-top: 26px;
-  padding-bottom: 42px;
+  align-items: center;
+  padding-top: 28px;
+  padding-bottom: 36px;
 }
 
 /* Footer */
@@ -209,23 +220,28 @@ p {
   gap: 12px;
 }
 
-.footer-admin-btn {
-  color: rgba(255, 255, 255, 0.72);
+.footer .footer-admin-btn {
+  color: rgba(255, 255, 255, 0.82);
   text-decoration: none;
 }
 
-.footer-admin-btn:hover {
+.footer .footer-admin-btn:hover {
   color: #fff;
 }
 
 /* Welcome Screen */
 .welcome-card {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
   background: var(--cream);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-radius: var(--radius-lg);
-  padding: 42px 28px;
+  padding: 54px 42px;
   text-align: center;
   box-shadow: var(--shadow-lg);
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.72);
 }
 
 .garland {
@@ -265,15 +281,17 @@ p {
 }
 
 .welcome-card h1 {
-  font-size: clamp(1.7rem, 4.5vw, 2.5rem);
-  margin-bottom: 14px;
+  font-size: clamp(2rem, 5vw, 3.1rem);
+  margin-bottom: 16px;
 }
 
 .welcome-subtitle {
-  font-size: 1.04rem;
-  color: var(--text-muted);
-  max-width: 520px;
-  margin: 0 auto 28px;
+  font-size: 1.12rem;
+  line-height: 1.65;
+  color: var(--text);
+  max-width: 620px;
+  margin: 0 auto 32px;
+  white-space: pre-line;
 }
 
 .welcome-cta-wrap {
@@ -285,10 +303,13 @@ p {
 
 /* Cards */
 .card {
+  width: 100%;
   background: var(--cream);
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   border-radius: var(--radius-lg);
-  padding: 26px;
+  padding: 36px 34px;
   box-shadow: var(--shadow-lg);
 }
 
@@ -349,17 +370,17 @@ p {
 }
 
 .photo-card {
-  width: 112px;
-  height: 112px;
-  font-size: 2rem;
+  width: 140px;
+  height: 140px;
+  font-size: 2.2rem;
   border-width: 3px;
   border-color: var(--gold);
 }
 
 .photo-hero {
-  width: 154px;
-  height: 154px;
-  font-size: 2.8rem;
+  width: 192px;
+  height: 192px;
+  font-size: 3rem;
   border-width: 4px;
   border-color: var(--gold);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
@@ -368,8 +389,8 @@ p {
 /* Name Selection Grid (Photo Cards!) */
 .names-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
 }
 
 .name-tile {
@@ -377,9 +398,9 @@ p {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 11px;
+  gap: 12px;
   width: 100%;
-  padding: 18px 12px 15px;
+  padding: 22px 14px 18px;
   background: var(--surface);
   border: 2px solid var(--border);
   border-radius: var(--radius-md);
@@ -423,15 +444,15 @@ p {
 
 .swamp-card {
   text-align: center;
-  padding: 26px 20px;
+  padding: 34px 28px;
 }
 
 .swamp-stage {
   position: relative;
   width: 100%;
-  max-width: 580px;
-  height: 360px;
-  margin: 18px auto 8px;
+  max-width: 780px;
+  height: 430px;
+  margin: 22px auto 12px;
   border-radius: var(--radius-lg);
   overflow: hidden;
   border: 3px solid var(--gold);
@@ -472,19 +493,19 @@ p {
 .swamp-reeds-left,
 .swamp-reeds-right {
   position: absolute;
-  bottom: 132px;
-  width: 82px;
-  height: 120px;
+  bottom: 38%;
+  width: 96px;
+  height: 140px;
   pointer-events: none;
   opacity: 0.9;
 }
 
 .swamp-reeds-left {
-  left: 6px;
+  left: 8px;
 }
 
 .swamp-reeds-right {
-  right: 6px;
+  right: 8px;
   transform: scaleX(-1);
 }
 
@@ -493,7 +514,7 @@ p {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 148px;
+  height: 41%;
   background: linear-gradient(180deg, rgba(22, 84, 58, 0.88) 0%, rgba(11, 44, 30, 0.98) 100%);
   border-top: 2px solid rgba(154, 224, 178, 0.35);
   z-index: 4;
@@ -590,9 +611,9 @@ p {
 .swamp-line {
   position: absolute;
   left: 50%;
-  top: 46px;
+  top: 50px;
   width: 2px;
-  height: 170px;
+  height: calc(56% - 50px);
   margin-left: -1px;
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.4));
   z-index: 5;
@@ -602,16 +623,16 @@ p {
 
 .swamp-stage.is-pulling .swamp-line,
 .swamp-stage.is-caught .swamp-line {
-  height: 76px;
+  height: 68px;
 }
 
 .swamp-bobber {
   position: absolute;
   left: 50%;
-  top: 204px;
-  width: 18px;
-  height: 26px;
-  margin-left: -9px;
+  top: 56%;
+  width: 20px;
+  height: 28px;
+  margin-left: -10px;
   border-radius: 999px;
   background: linear-gradient(180deg, #ff4747 0% 52%, #ffffff 52% 100%);
   border: 2px solid #222;
@@ -626,7 +647,7 @@ p {
 
 .swamp-stage.is-pulling .swamp-bobber,
 .swamp-stage.is-caught .swamp-bobber {
-  top: 112px;
+  top: 28%;
   opacity: 0;
 }
 
@@ -672,13 +693,13 @@ p {
 .swamp-catch-card {
   position: absolute;
   left: 50%;
-  top: 265px;
+  top: 68%;
   transform: translate(-50%, 0) scale(0.55);
   z-index: 7;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   opacity: 0;
   pointer-events: none;
   transition: top 0.75s cubic-bezier(0.2, 1.35, 0.38, 1),
@@ -688,7 +709,7 @@ p {
 
 .swamp-stage.is-pulling .swamp-catch-card,
 .swamp-stage.is-caught .swamp-catch-card {
-  top: 66px;
+  top: 14%;
   transform: translate(-50%, 0) scale(1);
   opacity: 1;
 }
@@ -716,13 +737,13 @@ p {
 /* Roulette & Reveal Result Card */
 .roulette-card {
   text-align: center;
-  padding: 32px 24px;
+  padding: 40px 32px;
 }
 
 .roulette-window {
-  margin: 20px auto;
-  max-width: 450px;
-  padding: 28px 20px;
+  margin: 24px auto;
+  max-width: 600px;
+  padding: 36px 28px;
   border-radius: var(--radius-lg);
   background: linear-gradient(135deg, var(--pine-dark) 0%, #1d5c4a 100%);
   border: 3px solid var(--gold);
@@ -731,12 +752,12 @@ p {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 18px;
 }
 
 .roulette-name {
   font-family: 'Unbounded', 'Inter', sans-serif;
-  font-size: clamp(1.45rem, 4.5vw, 2.2rem);
+  font-size: clamp(1.65rem, 4.5vw, 2.55rem);
   font-weight: 800;
   background: linear-gradient(90deg, #fff6d4 0%, #ffd571 50%, #fff6d4 100%);
   -webkit-background-clip: text;
@@ -970,11 +991,23 @@ input:focus {
   background: var(--red-dark);
 }
 
+@media (max-width: 900px) {
+  .names-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 14px;
+  }
+}
+
 @media (max-width: 560px) {
+  .container {
+    padding: 0 14px;
+  }
+
   .welcome-card,
   .card,
-  .swamp-card {
-    padding: 20px 14px;
+  .swamp-card,
+  .roulette-card {
+    padding: 22px 14px;
   }
 
   .names-grid {
@@ -983,11 +1016,16 @@ input:focus {
   }
 
   .photo-card {
-    width: 88px;
-    height: 88px;
+    width: 96px;
+    height: 96px;
+  }
+
+  .photo-hero {
+    width: 152px;
+    height: 152px;
   }
 
   .swamp-stage {
-    height: 320px;
+    height: 340px;
   }
 }
