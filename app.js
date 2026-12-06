@@ -3,10 +3,7 @@ import {
   getFirestore,
   doc,
   getDoc,
-  getDocs,
   collection,
-  query,
-  orderBy,
   onSnapshot,
   runTransaction,
   updateDoc,
@@ -14,19 +11,23 @@ import {
   writeBatch
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
+import { PARTICIPANTS } from "./participants.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
 const db = getFirestore(firebaseApp);
 
 const GAME_DOC_ID = "main";
-const CLAIM_STORAGE_KEY = "santa_single_claim_v2";
-const ADMIN_STORAGE_KEY = "santa_single_admin_v2";
-const SNOW_STORAGE_KEY = "santa_snow_v2";
+const CLAIM_STORAGE_KEY = "santa_single_claim_v3";
+const ADMIN_STORAGE_KEY = "santa_single_admin_v3";
+const DEFAULT_ADMIN_SECRET = "krasotki";
+
+const DEFAULT_TITLE = "Тайный Санта";
+const DEFAULT_GREETING =
+  "Волшебство уже рядом! Нажми на своё фото и узнай, кому будешь дарить подарок.";
 
 const appEl = document.getElementById("app");
 const brandTitleEl = document.getElementById("brand-title");
 const musicToggleBtn = document.getElementById("music-toggle-btn");
-const snowToggleBtn = document.getElementById("snow-toggle-btn");
 const openAdminBtn = document.getElementById("open-admin-btn");
 const snowLayerEl = document.getElementById("snow-layer");
 const confettiLayerEl = document.getElementById("confetti-layer");
@@ -35,12 +36,14 @@ const toastContainerEl = document.getElementById("toast-container");
 const state = {
   screen: "welcome", // "welcome" | "pick" | "confirm" | "spinning" | "result" | "admin"
   room: null,
-  participants: [],
+  claimedMap: new Map(),
   pendingPick: null,
   revealedTarget: null,
   hideTarget: false,
   adminAuthorized: false,
   musicPlaying: false,
+  personMusicActive: false,
+  currentPersonTrack: "",
   unsubscribes: []
 };
 
@@ -60,16 +63,16 @@ function showToast(message, isError = false) {
   toast.className = `toast${isError ? " error" : ""}`;
   toast.textContent = message;
   toastContainerEl.appendChild(toast);
-  setTimeout(() => toast.remove(), 3500);
+  setTimeout(() => toast.remove(), 3400);
 }
 
 function formatError(err) {
   const code = err?.code || "";
   if (code === "permission-denied") {
-    return "Нет доступа к базе Firestore. Проверь, что в Firebase Console → Firestore → Rules нажата кнопка Publish.";
+    return "Нет доступа к базе Firestore. Проверь, что в Firebase Console → Rules нажата кнопка Publish.";
   }
   if (code === "unavailable" || code === "failed-precondition") {
-    return "Нет связи с базой Firestore. Проверь интернет и настройки базы.";
+    return "Нет связи с базой Firestore. Проверь интернет.";
   }
   return err?.message || "Произошла ошибка. Попробуй ещё раз.";
 }
@@ -169,28 +172,18 @@ function getInitials(name) {
   return (name || "?").trim().slice(0, 2).toUpperCase();
 }
 
-function baseUrl() {
-  const u = new URL(window.location.href);
-  u.search = "";
-  u.hash = "";
-  return u.toString();
-}
-
-async function copyText(text, msg = "Ссылка скопирована!") {
-  try {
-    await navigator.clipboard.writeText(text);
-    showToast(msg);
-  } catch {
-    const tmp = document.createElement("textarea");
-    tmp.value = text;
-    tmp.style.position = "fixed";
-    tmp.style.opacity = "0";
-    document.body.appendChild(tmp);
-    tmp.select();
-    document.execCommand("copy");
-    tmp.remove();
-    showToast(msg);
+function renderPhotoFrameHtml(person, sizeClass, extraClass = "") {
+  const name = person?.name || "";
+  const photo = person?.photo || "";
+  const pos = person?.photoPos || "center 25%";
+  if (photo) {
+    return `<div class="photo-frame ${sizeClass} ${extraClass}"><img src="${escapeHtml(
+      photo
+    )}" alt="${escapeHtml(name)}" style="object-position:${escapeHtml(pos)}" /></div>`;
   }
+  return `<div class="photo-frame ${sizeClass} ${extraClass}">${escapeHtml(
+    getInitials(name)
+  )}</div>`;
 }
 
 /* ---------------- Local Storage ---------------- */
@@ -229,22 +222,81 @@ function setSavedAdminSecret(secret) {
   }
 }
 
-/* ---------------- Holiday Music & Sound FX (Web Audio API) ---------------- */
+/* ---------------- Holiday Music, Per-Person Audio & Sound FX ---------------- */
+
+const SILENT_WAV =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+const personAudio = new Audio();
+personAudio.loop = true;
+personAudio.preload = "auto";
+personAudio.volume = 0.85;
+
+function unlockPersonAudio() {
+  if (personAudio.src && !personAudio.paused) return;
+  const prevSrc = personAudio.src;
+  if (!prevSrc) {
+    personAudio.src = SILENT_WAV;
+  }
+  personAudio.muted = true;
+  const p = personAudio.play();
+  if (p && typeof p.then === "function") {
+    p.then(() => {
+      personAudio.pause();
+      personAudio.muted = false;
+      if (!prevSrc) personAudio.removeAttribute("src");
+    }).catch(() => {
+      personAudio.muted = false;
+    });
+  } else {
+    personAudio.muted = false;
+  }
+}
+
+function stopPersonMusic() {
+  personAudio.pause();
+  personAudio.removeAttribute("src");
+  state.personMusicActive = false;
+  state.currentPersonTrack = "";
+}
+
+async function playPersonMusic(person) {
+  const trackUrl = person?.music || "";
+  if (!trackUrl) return false;
+
+  AudioEngine.stopMusic();
+  state.currentPersonTrack = trackUrl;
+  state.personMusicActive = true;
+  state.musicPlaying = true;
+  updateMusicButton();
+
+  if (personAudio.getAttribute("src") !== trackUrl) {
+    personAudio.src = trackUrl;
+  }
+  personAudio.muted = false;
+  personAudio.currentTime = 0;
+
+  try {
+    await personAudio.play();
+    return true;
+  } catch {
+    state.musicPlaying = false;
+    updateMusicButton();
+    return false;
+  }
+}
 
 const AudioEngine = (() => {
   let ctx = null;
   let loopTimer = null;
   let noteIndex = 0;
 
-  // Notes in Hz
   const N = {
-    C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.0, A4: 440.0, B4: 493.88,
+    G4: 392.0, A4: 440.0, B4: 493.88,
     C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.0
   };
 
-  // Gentle festive music-box melody: Jingle Bells + We Wish You a Merry Christmas
   const MELODY = [
-    // Jingle Bells chorus
     [N.E5, 1], [N.E5, 1], [N.E5, 2],
     [N.E5, 1], [N.E5, 1], [N.E5, 2],
     [N.E5, 1], [N.G5, 1], [N.C5, 1.5], [N.D5, 0.5], [N.E5, 4],
@@ -259,7 +311,6 @@ const AudioEngine = (() => {
     [N.F5, 1], [N.E5, 1], [N.E5, 1], [N.E5, 0.5], [N.E5, 0.5],
     [N.G5, 1], [N.G5, 1], [N.F5, 1], [N.D5, 1], [N.C5, 4],
 
-    // We Wish You a Merry Christmas
     [N.G4, 1], [N.C5, 1], [N.C5, 0.5], [N.D5, 0.5], [N.C5, 0.5], [N.B4, 0.5],
     [N.A4, 1], [N.A4, 1], [N.A4, 1],
     [N.D5, 1], [N.D5, 0.5], [N.E5, 0.5], [N.D5, 0.5], [N.C5, 0.5],
@@ -283,7 +334,7 @@ const AudioEngine = (() => {
     return ctx;
   }
 
-  function playBellNote(freq, durationSec, volume = 0.09) {
+  function playBellNote(freq, durationSec, volume = 0.085) {
     const c = ensureContext();
     if (!c) return;
     const now = c.currentTime;
@@ -291,14 +342,13 @@ const AudioEngine = (() => {
     const osc1 = c.createOscillator();
     const osc2 = c.createOscillator();
     const gain = c.createGain();
+    const osc2Gain = c.createGain();
 
     osc1.type = "sine";
     osc1.frequency.setValueAtTime(freq, now);
 
     osc2.type = "triangle";
     osc2.frequency.setValueAtTime(freq * 2, now);
-
-    const osc2Gain = c.createGain();
     osc2Gain.gain.setValueAtTime(0.18, now);
 
     gain.gain.setValueAtTime(0.0001, now);
@@ -323,7 +373,6 @@ const AudioEngine = (() => {
     noteIndex = (noteIndex + 1) % MELODY.length;
 
     playBellNote(freq, (beats * BEAT_MS) / 1000, 0.085);
-    // Soft bass sparkle on downbeats
     if (noteIndex % 4 === 1) {
       playBellNote(freq / 2, 0.9, 0.035);
     }
@@ -359,6 +408,24 @@ const AudioEngine = (() => {
     playBellNote(880 + Math.random() * 140, 0.08, 0.05);
   }
 
+  function playSplash() {
+    const c = ensureContext();
+    if (!c) return;
+    const now = c.currentTime;
+    const osc = c.createOscillator();
+    const gain = c.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.12, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
   function playRevealFanfare() {
     const c = ensureContext();
     if (!c) return;
@@ -367,7 +434,7 @@ const AudioEngine = (() => {
     });
   }
 
-  return { startMusic, stopMusic, toggleMusic, playTick, playRevealFanfare };
+  return { startMusic, stopMusic, toggleMusic, playTick, playSplash, playRevealFanfare };
 })();
 
 function updateMusicButton() {
@@ -375,36 +442,35 @@ function updateMusicButton() {
 }
 
 musicToggleBtn.addEventListener("click", () => {
+  if (state.personMusicActive && state.currentPersonTrack) {
+    if (!personAudio.paused) {
+      personAudio.pause();
+      state.musicPlaying = false;
+    } else {
+      personAudio.play().then(() => {
+        state.musicPlaying = true;
+        updateMusicButton();
+      }).catch(() => {});
+      state.musicPlaying = true;
+    }
+    updateMusicButton();
+    return;
+  }
   AudioEngine.toggleMusic();
 });
 
 /* ---------------- Snow & Confetti ---------------- */
 
 function initSnow() {
-  const enabled = localStorage.getItem(SNOW_STORAGE_KEY) !== "off";
-  applySnow(enabled);
-
-  snowToggleBtn.addEventListener("click", () => {
-    const next = snowLayerEl.classList.contains("hidden");
-    localStorage.setItem(SNOW_STORAGE_KEY, next ? "on" : "off");
-    applySnow(next);
-  });
-}
-
-function applySnow(enabled) {
-  snowLayerEl.classList.toggle("hidden", !enabled);
-  snowToggleBtn.textContent = enabled ? "❄️ Снег: вкл" : "❄️ Снег: выкл";
-  if (enabled && snowLayerEl.childElementCount === 0) {
-    for (let i = 0; i < 28; i++) {
-      const flake = document.createElement("span");
-      flake.className = "snowflake";
-      flake.textContent = i % 3 === 0 ? "❄" : "•";
-      flake.style.left = `${(i * 3.7 + Math.random() * 2.5) % 100}%`;
-      flake.style.fontSize = `${10 + Math.random() * 13}px`;
-      flake.style.animationDuration = `${7 + Math.random() * 9}s`;
-      flake.style.animationDelay = `${-Math.random() * 12}s`;
-      snowLayerEl.appendChild(flake);
-    }
+  for (let i = 0; i < 28; i++) {
+    const flake = document.createElement("span");
+    flake.className = "snowflake";
+    flake.textContent = i % 3 === 0 ? "❄" : "•";
+    flake.style.left = `${(i * 3.7 + Math.random() * 2.5) % 100}%`;
+    flake.style.fontSize = `${10 + Math.random() * 13}px`;
+    flake.style.animationDuration = `${7 + Math.random() * 9}s`;
+    flake.style.animationDelay = `${-Math.random() * 12}s`;
+    snowLayerEl.appendChild(flake);
   }
 }
 
@@ -426,7 +492,7 @@ function launchConfetti() {
   }, 4200);
 }
 
-/* ---------------- Secret Santa Draw Solver ---------------- */
+/* ---------------- Fair Bijection Solver ---------------- */
 
 function shuffleArray(arr) {
   const copy = arr.slice();
@@ -439,46 +505,21 @@ function shuffleArray(arr) {
   return copy;
 }
 
-function computeBijectionPairs(participants, exclusions = [], noMutual = true) {
+function computeBijectionPairs(participants) {
   const n = participants.length;
   if (n < 2) {
-    throw new Error("Нужно минимум 2 участника (а для тайны лучше от 3).");
+    throw new Error("Нужно минимум 2 участника.");
   }
 
-  const indexByName = new Map(
-    participants.map((p, idx) => [p.name.trim().toLowerCase(), idx])
-  );
-  const forbidden = Array.from({ length: n }, (_, i) => new Set([i]));
-
-  for (const ex of exclusions) {
-    const iA = indexByName.get((ex.aName || "").trim().toLowerCase());
-    const iB = indexByName.get((ex.bName || "").trim().toLowerCase());
-    if (iA !== undefined && iB !== undefined && iA !== iB) {
-      forbidden[iA].add(iB);
-      forbidden[iB].add(iA);
-    }
-  }
-
-  const allowed = Array.from({ length: n }, (_, i) => {
-    const list = [];
-    for (let j = 0; j < n; j++) {
-      if (!forbidden[i].has(j)) list.push(j);
-    }
-    return list;
-  });
-
-  const enforceNoMutual = Boolean(noMutual && n >= 3);
-  const order = shuffleArray(Array.from({ length: n }, (_, i) => i)).sort(
-    (a, b) => allowed[a].length - allowed[b].length
-  );
-
+  const enforceNoMutual = n >= 3;
+  const indices = Array.from({ length: n }, (_, i) => i);
   const used = new Array(n).fill(false);
   const assignment = new Array(n).fill(-1);
 
   function backtrack(step) {
     if (step === n) return true;
-    const giverIdx = order[step];
-    const candidates = shuffleArray(allowed[giverIdx].filter((r) => !used[r]));
+    const giverIdx = step;
+    const candidates = shuffleArray(indices.filter((r) => r !== giverIdx && !used[r]));
 
     for (const recipientIdx of candidates) {
       if (enforceNoMutual && assignment[recipientIdx] === giverIdx) {
@@ -494,11 +535,7 @@ function computeBijectionPairs(participants, exclusions = [], noMutual = true) {
   }
 
   if (!backtrack(0)) {
-    throw new Error(
-      enforceNoMutual
-        ? "С такими исключениями и запретом взаимных пар не получилось всех распределить. Убери одно исключение или сними галочку «Запретить взаимные пары»."
-        : "С такими исключениями невозможно распределить участников. Убери одно из ограничений."
-    );
+    throw new Error("Не удалось распределить участников.");
   }
 
   return assignment.map((recipientIdx, giverIdx) => ({
@@ -507,7 +544,67 @@ function computeBijectionPairs(participants, exclusions = [], noMutual = true) {
   }));
 }
 
-/* ---------------- Data Subscriptions ---------------- */
+/* ---------------- Auto-Sync Roster & Init ---------------- */
+
+function getRosterList() {
+  return PARTICIPANTS.map((p, order) => ({
+    id: p.id,
+    name: p.name,
+    photo: p.photo || "",
+    photoPos: p.photoPos || "center 25%",
+    music: p.music || "",
+    order,
+    claimed: Boolean(state.claimedMap.get(p.id))
+  }));
+}
+
+async function computeRosterSignature() {
+  const canonical = PARTICIPANTS.map((p) => `${p.id}:${p.name}`).join("|");
+  return sha256Hex(canonical);
+}
+
+async function ensureGameInitialized(forceReshuffle = false) {
+  if (PARTICIPANTS.length < 2) return;
+
+  const rosterSignature = await computeRosterSignature();
+  const adminHash = await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`);
+  const roomRef = doc(db, "rooms", GAME_DOC_ID);
+
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(roomRef);
+    const data = snap.exists() ? snap.data() : null;
+    if (!forceReshuffle && data && data.rosterSignature === rosterSignature) {
+      return;
+    }
+
+    const pairs = computeBijectionPairs(PARTICIPANTS);
+    const gameVersion = randomToken(10);
+
+    tx.set(roomRef, {
+      title: DEFAULT_TITLE,
+      greeting: DEFAULT_GREETING,
+      gameVersion,
+      rosterSignature,
+      adminHash,
+      updatedAt: serverTimestamp()
+    });
+
+    for (let i = 0; i < pairs.length; i++) {
+      const { giver, recipient } = pairs[i];
+      tx.set(doc(db, "rooms", GAME_DOC_ID, "participants", giver.id), {
+        name: giver.name,
+        order: i,
+        claimed: false,
+        claimedAt: null
+      });
+      tx.set(doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id), {
+        targetId: recipient.id,
+        targetName: recipient.name,
+        gameVersion
+      });
+    }
+  });
+}
 
 function cleanupListeners() {
   while (state.unsubscribes.length) {
@@ -520,16 +617,12 @@ function cleanupListeners() {
   }
 }
 
-function isEditingAdminForm() {
-  const active = document.activeElement;
-  return Boolean(active && active.closest && active.closest("#admin-setup-form"));
-}
-
 async function initApp() {
   cleanupListeners();
 
   document.getElementById("brand-home").addEventListener("click", (e) => {
     e.preventDefault();
+    stopPersonMusic();
     state.screen = "welcome";
     renderCurrentScreen();
   });
@@ -540,52 +633,57 @@ async function initApp() {
     setSavedAdminSecret(urlAdmin);
   }
 
+  try {
+    if (PARTICIPANTS.length >= 2) {
+      await ensureGameInitialized(false);
+    }
+  } catch (err) {
+    console.error(err);
+    appEl.innerHTML = `
+      <div class="card">
+        <h2>Ошибка подключения к базе</h2>
+        <p>${escapeHtml(formatError(err))}</p>
+        <button type="button" class="btn btn-primary" onclick="location.reload()">Обновить</button>
+      </div>
+    `;
+    return;
+  }
+
   const unsubRoom = onSnapshot(
     doc(db, "rooms", GAME_DOC_ID),
     async (snap) => {
       state.room = snap.exists() ? { id: snap.id, ...snap.data() } : null;
-      brandTitleEl.textContent = state.room?.title || "Тайный Санта";
+      brandTitleEl.textContent = state.room?.title || DEFAULT_TITLE;
 
-      if (state.room?.adminHash) {
-        const savedSecret = getSavedAdminSecret();
-        if (savedSecret) {
-          const h = await sha256Hex(`admin:${savedSecret}`);
-          state.adminAuthorized = h === state.room.adminHash;
-        }
+      const savedSecret = getSavedAdminSecret();
+      if (savedSecret && state.room?.adminHash) {
+        const h = await sha256Hex(`admin:${savedSecret}`);
+        state.adminAuthorized = h === state.room.adminHash;
       }
 
       if (urlAdmin && state.screen === "welcome") {
         state.screen = "admin";
       }
 
-      if (state.screen === "admin" && isEditingAdminForm()) {
-        return;
-      }
-
       renderCurrentScreen();
     },
     (err) => {
       console.error(err);
-      appEl.innerHTML = `
-        <div class="card">
-          <h2>Не удалось загрузить игру</h2>
-          <p>${escapeHtml(formatError(err))}</p>
-          <button type="button" class="btn btn-primary" onclick="location.reload()">Попробовать снова</button>
-        </div>
-      `;
+      showToast(formatError(err), true);
     }
   );
   state.unsubscribes.push(unsubRoom);
 
-  const pQuery = query(
-    collection(db, "rooms", GAME_DOC_ID, "participants"),
-    orderBy("order", "asc")
-  );
   const unsubParticipants = onSnapshot(
-    pQuery,
+    collection(db, "rooms", GAME_DOC_ID, "participants"),
     (snap) => {
-      state.participants = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      if (state.screen === "pick" || (state.screen === "admin" && !isEditingAdminForm())) {
+      const nextMap = new Map();
+      snap.docs.forEach((d) => {
+        nextMap.set(d.id, Boolean(d.data().claimed));
+      });
+      state.claimedMap = nextMap;
+
+      if (state.screen === "pick" || state.screen === "admin" || state.screen === "result") {
         renderCurrentScreen();
       }
     },
@@ -599,15 +697,15 @@ async function initApp() {
 /* ---------------- Screen Router ---------------- */
 
 function renderCurrentScreen() {
-  if (state.screen === "spinning") return; // do not interrupt roulette animation
+  if (state.screen === "spinning") return;
 
   if (state.screen === "admin") {
     renderAdminScreen();
     return;
   }
 
-  if (!state.room || state.participants.length === 0) {
-    renderNotConfiguredScreen();
+  if (PARTICIPANTS.length < 2) {
+    renderEmptyRosterScreen();
     return;
   }
 
@@ -634,9 +732,9 @@ function renderCurrentScreen() {
   renderWelcomeScreen();
 }
 
-/* ---------------- Not Configured Screen ---------------- */
+/* ---------------- Empty Roster Screen ---------------- */
 
-function renderNotConfiguredScreen() {
+function renderEmptyRosterScreen() {
   appEl.innerHTML = `
     <div class="welcome-card">
       <div class="garland" aria-hidden="true">
@@ -644,30 +742,15 @@ function renderNotConfiguredScreen() {
         <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
       </div>
       <div class="welcome-emoji">🎄</div>
-      <h1>Тайный Санта</h1>
-      <p class="welcome-subtitle">Игра ещё не запущена. Если ты организатор — добавь имена участников и запусти рандомайзер за 1 минуту!</p>
-      <div class="welcome-cta-wrap">
-        <button type="button" class="btn btn-festive btn-lg" id="setup-now-btn">
-          ⚙️ Настроить список участников
-        </button>
-      </div>
+      <h1>${escapeHtml(DEFAULT_TITLE)}</h1>
+      <p class="welcome-subtitle">Список участников пока пуст — добавь имена и фото в проект, и праздник сразу начнётся!</p>
     </div>
   `;
-
-  document.getElementById("setup-now-btn").addEventListener("click", () => {
-    state.screen = "admin";
-    renderCurrentScreen();
-  });
 }
 
 /* ---------------- Welcome Screen ---------------- */
 
 function renderWelcomeScreen() {
-  const title = state.room?.title || "Тайный Санта";
-  const greeting =
-    state.room?.greeting ||
-    "Волшебство уже рядом! Заходи, нажми на своё имя и узнай, кому будешь дарить подарок.";
-
   appEl.innerHTML = `
     <div class="welcome-card">
       <div class="garland" aria-hidden="true">
@@ -676,8 +759,8 @@ function renderWelcomeScreen() {
         <span class="bulb"></span>
       </div>
       <div class="welcome-emoji">🎅🎁</div>
-      <h1>${escapeHtml(title)}</h1>
-      <p class="welcome-subtitle">${escapeHtml(greeting)}</p>
+      <h1>${escapeHtml(DEFAULT_TITLE)}</h1>
+      <p class="welcome-subtitle">${escapeHtml(DEFAULT_GREETING)}</p>
 
       <div class="welcome-cta-wrap">
         <button type="button" class="btn btn-festive btn-lg" id="enter-with-music-btn">
@@ -691,39 +774,48 @@ function renderWelcomeScreen() {
   `;
 
   document.getElementById("enter-with-music-btn").addEventListener("click", () => {
+    unlockPersonAudio();
     AudioEngine.startMusic();
-    proceedFromWelcome();
+    proceedFromWelcome(true);
   });
 
   document.getElementById("enter-silent-btn").addEventListener("click", () => {
-    proceedFromWelcome();
+    unlockPersonAudio();
+    proceedFromWelcome(false);
   });
 }
 
-async function proceedFromWelcome() {
+async function proceedFromWelcome(allowMusic = true) {
   const saved = getSavedClaim();
+  const roster = getRosterList();
+
   if (saved && saved.gameVersion === state.room?.gameVersion) {
-    const me = state.participants.find((p) => p.id === saved.participantId);
+    const me = roster.find((p) => p.id === saved.participantId);
     if (me && me.claimed) {
       try {
         const assignSnap = await getDoc(
           doc(db, "rooms", GAME_DOC_ID, "assignments", me.id)
         );
         if (assignSnap.exists()) {
+          const data = assignSnap.data();
+          const targetPerson = roster.find((p) => p.id === data.targetId);
           state.revealedTarget = {
             myName: me.name,
-            targetName: assignSnap.data().targetName
+            targetId: data.targetId,
+            targetName: data.targetName
           };
           state.hideTarget = false;
           state.screen = "result";
           renderCurrentScreen();
+          if (allowMusic && targetPerson?.music) {
+            playPersonMusic(targetPerson);
+          }
           return;
         }
       } catch (err) {
         console.error(err);
       }
     } else if (me && !me.claimed) {
-      // Admin reset this person's claim -> clear localStorage so they can pick again
       setSavedClaim(null);
     }
   } else if (saved && state.room?.gameVersion && saved.gameVersion !== state.room.gameVersion) {
@@ -734,30 +826,30 @@ async function proceedFromWelcome() {
   renderCurrentScreen();
 }
 
-/* ---------------- Pick Name Screen ---------------- */
+/* ---------------- Pick Name + Photo Screen ---------------- */
 
 function renderPickScreen() {
-  const claimedCount = state.participants.filter((p) => p.claimed).length;
-  const totalCount = state.participants.length;
+  const roster = getRosterList();
+  const claimedCount = roster.filter((p) => p.claimed).length;
 
   appEl.innerHTML = `
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Кто ты? Выбери своё имя</h2>
-          <p class="card-subtitle">Нажми именно на своё имя — после этого оно закроется от других, и повторно крутить будет нельзя.</p>
+          <h2 class="card-title">Кто ты? Нажми на себя</h2>
+          <p class="card-subtitle">Выбери свою карточку, чтобы узнать, кому даришь подарок.</p>
         </div>
-        <span class="pill pill-green">Открыли: ${claimedCount} из ${totalCount}</span>
+        <span class="pill pill-green">Открыли: ${claimedCount} из ${roster.length}</span>
       </div>
 
       <div class="names-grid">
-        ${state.participants
+        ${roster
           .map(
             (p) => `
             <button type="button" class="name-tile" data-pick-id="${escapeHtml(p.id)}" ${
               p.claimed ? "disabled" : ""
             }>
-              <div class="avatar">${escapeHtml(getInitials(p.name))}</div>
+              ${renderPhotoFrameHtml(p, "photo-card")}
               <div>
                 <div class="name-tile-title">${escapeHtml(p.name)}</div>
                 <div class="name-tile-sub">${p.claimed ? "✓ Уже открыл(а)" : "Нажми, чтобы крутить"}</div>
@@ -773,7 +865,7 @@ function renderPickScreen() {
   appEl.querySelectorAll("[data-pick-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.getAttribute("data-pick-id");
-      const person = state.participants.find((p) => p.id === id);
+      const person = roster.find((p) => p.id === id);
       if (!person || person.claimed) return;
       state.pendingPick = person;
       state.screen = "confirm";
@@ -794,17 +886,19 @@ function renderConfirmScreen() {
 
   appEl.innerHTML = `
     <div class="card roulette-card">
-      <div style="font-size:2.6rem;margin-bottom:8px">🎁</div>
-      <h2>Ты — ${escapeHtml(person.name)}?</h2>
-      <p class="card-subtitle" style="max-width:440px;margin:0 auto 22px">
-        Убедись, что выбрал(а) своё имя. Сейчас запустится рандомайзер, и система закрепит за тобой одного уникального получателя.
+      <div style="display:flex;justify-content:center;margin-bottom:14px">
+        ${renderPhotoFrameHtml(person, "photo-hero")}
+      </div>
+      <h2>Это ты — ${escapeHtml(person.name)}?</h2>
+      <p class="card-subtitle" style="max-width:420px;margin:0 auto 22px">
+        Сейчас закинем удочку в волшебное болото и посмотрим, кого ты вытянешь!
       </p>
       <div class="btn-row">
         <button type="button" class="btn btn-festive btn-lg" id="spin-btn">
-          🎲 Да, это я — крутить!
+          🎣 Да, это я — закинуть удочку!
         </button>
         <button type="button" class="btn btn-secondary" id="back-to-pick-btn">
-          ← Выбрать другое имя
+          ← Назад
         </button>
       </div>
     </div>
@@ -822,6 +916,7 @@ function renderConfirmScreen() {
 }
 
 async function startSpinForPerson(person) {
+  unlockPersonAudio();
   const spinBtn = document.getElementById("spin-btn");
   if (spinBtn) {
     spinBtn.disabled = true;
@@ -829,13 +924,12 @@ async function startSpinForPerson(person) {
   }
 
   try {
-    // Atomic claim in Firestore so two people can never claim the same name
     await runTransaction(db, async (tx) => {
       const pRef = doc(db, "rooms", GAME_DOC_ID, "participants", person.id);
       const snap = await tx.get(pRef);
       if (!snap.exists()) throw new Error("Участник не найден.");
       if (snap.data().claimed) {
-        throw new Error("Это имя только что уже открыли! Вернись и выбери своё.");
+        throw new Error("Это имя только что уже открыли! Выбери своё.");
       }
       tx.update(pRef, {
         claimed: true,
@@ -847,10 +941,18 @@ async function startSpinForPerson(person) {
       doc(db, "rooms", GAME_DOC_ID, "assignments", person.id)
     );
     if (!assignSnap.exists()) {
-      throw new Error("Пара не найдена. Попроси организатора перемешать участников заново.");
+      throw new Error("Пара не найдена.");
     }
 
-    const targetName = assignSnap.data().targetName;
+    const assignData = assignSnap.data();
+    const roster = getRosterList();
+    const targetPerson =
+      roster.find((p) => p.id === assignData.targetId) || {
+        id: assignData.targetId,
+        name: assignData.targetName,
+        photo: "",
+        music: ""
+      };
 
     setSavedClaim({
       participantId: person.id,
@@ -859,11 +961,19 @@ async function startSpinForPerson(person) {
     });
 
     state.screen = "spinning";
-    await runRouletteAnimation(person.name, targetName);
+    await runSwampFishingAnimation(person.name, targetPerson, () => {
+      if (targetPerson.music) {
+        playPersonMusic(targetPerson);
+      } else {
+        AudioEngine.playRevealFanfare();
+      }
+      launchConfetti();
+    });
 
     state.revealedTarget = {
       myName: person.name,
-      targetName
+      targetId: targetPerson.id,
+      targetName: targetPerson.name
     };
     state.hideTarget = false;
     state.pendingPick = null;
@@ -878,48 +988,109 @@ async function startSpinForPerson(person) {
   }
 }
 
-function runRouletteAnimation(myName, finalTargetName) {
-  const pool = state.participants
-    .map((p) => p.name)
-    .filter((n) => n !== myName);
-  const candidates = pool.length ? pool : [finalTargetName];
+function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
+  const roster = getRosterList();
+  const pool = roster.filter((p) => p.name !== myName);
+  const candidates = pool.length ? pool : [finalTarget];
+
+  const reedsSvg = `
+    <svg viewBox="0 0 80 120" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M18 120 C16 80, 12 48, 8 18" stroke="#1e5c40" stroke-width="4" stroke-linecap="round"/>
+      <ellipse cx="8" cy="22" rx="4.5" ry="12" fill="#4f3524"/>
+      <path d="M36 120 C38 82, 42 52, 48 10" stroke="#26734e" stroke-width="3.5" stroke-linecap="round"/>
+      <ellipse cx="48" cy="18" rx="4.5" ry="13" fill="#5b3d29"/>
+      <path d="M58 120 C56 88, 62 66, 68 38" stroke="#1b5339" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+  `;
+
+  const rodSvg = `
+    <svg viewBox="0 0 320 220" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M312 186 Q 220 96, 160 44" stroke="#6b4423" stroke-width="7" stroke-linecap="round"/>
+      <path d="M312 186 Q 270 144, 248 122" stroke="#2c1d12" stroke-width="11" stroke-linecap="round"/>
+      <circle cx="242" cy="116" r="6" fill="#d9a13b"/>
+    </svg>
+  `;
 
   appEl.innerHTML = `
-    <div class="card roulette-card">
-      <h2 style="margin-bottom:6px">🎅 Ищем, кому ты даришь подарок...</h2>
-      <p class="card-subtitle">${escapeHtml(myName)}, немного магии!</p>
-      <div class="roulette-window">
-        <div class="roulette-label">Рандомайзер</div>
-        <div class="roulette-name" id="roulette-name-slot">✨</div>
+    <div class="card swamp-card">
+      <h2 style="margin-bottom:4px">🎣 Рыбалка на болоте</h2>
+      <p class="card-subtitle">${escapeHtml(myName)}, тянем твоего счастливчика!</p>
+
+      <div class="swamp-stage is-casting" id="swamp-stage">
+        <div class="swamp-moon"></div>
+        <span class="swamp-firefly" style="top:42px;left:28%;animation-delay:0s"></span>
+        <span class="swamp-firefly" style="top:72px;left:64%;animation-delay:0.9s"></span>
+        <span class="swamp-firefly" style="top:34px;left:76%;animation-delay:1.6s"></span>
+        <span class="swamp-firefly" style="top:96px;left:18%;animation-delay:2.1s"></span>
+
+        <div class="swamp-reeds-left">${reedsSvg}</div>
+        <div class="swamp-reeds-right">${reedsSvg}</div>
+
+        <div class="swamp-rod-wrap">${rodSvg}</div>
+        <div class="swamp-line"></div>
+        <div class="swamp-bobber"></div>
+
+        <div class="swamp-water">
+          <div class="swamp-ripple"></div>
+          <span class="swamp-bubble" style="left:45%;animation-delay:0s"></span>
+          <span class="swamp-bubble" style="left:52%;animation-delay:0.3s"></span>
+          <span class="swamp-bubble" style="left:48%;animation-delay:0.6s"></span>
+          <div class="swamp-lily left"></div>
+          <div class="swamp-lily right"></div>
+        </div>
+
+        <div class="swamp-water-glimpse" id="swamp-glimpse">
+          <div id="swamp-glimpse-photo">${renderPhotoFrameHtml(candidates[0], "photo-sm")}</div>
+          <div class="swamp-glimpse-name" id="swamp-glimpse-name">Кто же там?..</div>
+        </div>
+
+        <div class="swamp-catch-card" id="swamp-catch-card">
+          ${renderPhotoFrameHtml(finalTarget, "photo-hero")}
+          <div class="swamp-catch-name">${escapeHtml(finalTarget.name)}</div>
+        </div>
       </div>
+
+      <div class="swamp-status-text" id="swamp-status-text">Закидываем удочку в болото...</div>
     </div>
   `;
 
-  const slotEl = document.getElementById("roulette-name-slot");
+  const stageEl = document.getElementById("swamp-stage");
+  const statusEl = document.getElementById("swamp-status-text");
+  const glimpsePhotoEl = document.getElementById("swamp-glimpse-photo");
+  const glimpseNameEl = document.getElementById("swamp-glimpse-name");
 
   return new Promise((resolve) => {
-    const delays = [
-      60, 65, 70, 75, 85, 95, 110, 125, 145, 170, 200, 240, 290, 350, 430
-    ];
-    let step = 0;
+    AudioEngine.playSplash();
 
-    function tick() {
-      if (step < delays.length) {
-        const randomName = candidates[Math.floor(Math.random() * candidates.length)];
-        slotEl.textContent = randomName;
-        AudioEngine.playTick();
-        const wait = delays[step++];
-        setTimeout(tick, wait);
-      } else {
-        slotEl.textContent = finalTargetName;
-        slotEl.classList.add("pop");
-        AudioEngine.playRevealFanfare();
-        launchConfetti();
-        setTimeout(resolve, 900);
+    // Start biting phase
+    setTimeout(() => {
+      stageEl.classList.remove("is-casting");
+      stageEl.classList.add("is-biting");
+      statusEl.textContent = "Опа! Клюёт!! Кто там в воде?!";
+
+      const biteDelays = [90, 95, 105, 115, 130, 150, 175, 200, 230, 260];
+      let step = 0;
+
+      function cycleGlimpse() {
+        if (step < biteDelays.length) {
+          const picked = candidates[Math.floor(Math.random() * candidates.length)];
+          glimpsePhotoEl.innerHTML = renderPhotoFrameHtml(picked, "photo-sm");
+          glimpseNameEl.textContent = picked.name;
+          AudioEngine.playTick();
+          setTimeout(cycleGlimpse, biteDelays[step++]);
+        } else {
+          // Pull up the caught person!
+          stageEl.classList.remove("is-biting");
+          stageEl.classList.add("is-pulling", "is-caught");
+          statusEl.textContent = `🎉 ВЫТАЩИЛИ! Тебе выпал(а): ${finalTarget.name}!`;
+          AudioEngine.playSplash();
+          if (typeof onCatchReveal === "function") onCatchReveal();
+          setTimeout(resolve, 1450);
+        }
       }
-    }
 
-    tick();
+      cycleGlimpse();
+    }, 650);
   });
 }
 
@@ -933,32 +1104,51 @@ function renderResultScreen(justRevealed = false) {
     return;
   }
 
+  const roster = getRosterList();
+  const targetPerson =
+    roster.find((p) => p.id === data.targetId) || {
+      id: data.targetId,
+      name: data.targetName,
+      photo: "",
+      music: ""
+    };
+
   appEl.innerHTML = `
     <div class="card roulette-card">
-      <div class="pill pill-red" style="margin-bottom:10px">🎅 Тайная миссия для ${escapeHtml(
-        data.myName
-      )}</div>
-      <h2>Твой получатель подарка:</h2>
+      <div class="pill pill-red" style="margin-bottom:10px">🎅 Для: ${escapeHtml(data.myName)}</div>
+      <h2>Ты даришь подарок:</h2>
 
       <div class="roulette-window">
-        <div class="roulette-label">Ты даришь подарок</div>
         ${
           state.hideTarget
-            ? `<div class="roulette-name hidden-mask">🙈 Имя скрыто</div>`
-            : `<div class="roulette-name ${justRevealed ? "pop" : ""}">${escapeHtml(
-                data.targetName
-              )}</div>`
+            ? `<div class="roulette-name hidden-mask">🙈 Фото и имя скрыты</div>`
+            : `
+              ${renderPhotoFrameHtml(targetPerson, "photo-hero", justRevealed ? "pop" : "")}
+              <div class="roulette-name ${justRevealed ? "pop" : ""}">${escapeHtml(
+                targetPerson.name
+              )}</div>
+              ${
+                targetPerson.music
+                  ? `<div class="pill pill-music">🎵 Играет персональный трек</div>`
+                  : ""
+              }
+            `
         }
       </div>
 
-      <p class="card-subtitle" style="max-width:440px;margin:0 auto 20px">
-        Никому не говори, кто тебе выпал! Сайт запомнил этот результат в твоём браузере — при обновлении он останется тем же.
+      <p class="card-subtitle" style="max-width:420px;margin:0 auto 20px">
+        Никому не говори! Результат уже сохранён в твоём браузере.
       </p>
 
       <div class="btn-row">
         <button type="button" class="btn btn-secondary" id="toggle-hide-target-btn">
-          ${state.hideTarget ? "👁️ Показать имя" : "🙈 Скрыть имя с экрана"}
+          ${state.hideTarget ? "👁️ Показать" : "🙈 Скрыть с экрана"}
         </button>
+        ${
+          targetPerson.music
+            ? `<button type="button" class="btn btn-soft" id="replay-track-btn">🎵 Включить трек заново</button>`
+            : ""
+        }
       </div>
     </div>
   `;
@@ -967,9 +1157,16 @@ function renderResultScreen(justRevealed = false) {
     state.hideTarget = !state.hideTarget;
     renderResultScreen(false);
   });
+
+  const replayBtn = document.getElementById("replay-track-btn");
+  if (replayBtn) {
+    replayBtn.addEventListener("click", () => {
+      playPersonMusic(targetPerson);
+    });
+  }
 }
 
-/* ---------------- ADMIN SCREEN ---------------- */
+/* ---------------- Lightweight Admin Screen (Only Status & Reset) ---------------- */
 
 openAdminBtn.addEventListener("click", () => {
   state.screen = state.screen === "admin" ? "welcome" : "admin";
@@ -977,21 +1174,18 @@ openAdminBtn.addEventListener("click", () => {
 });
 
 function renderAdminScreen() {
-  const isFirstSetup = !state.room;
-
-  if (!isFirstSetup && !state.adminAuthorized) {
+  if (!state.adminAuthorized) {
     appEl.innerHTML = `
-      <div class="card" style="max-width:480px;margin:0 auto">
+      <div class="card" style="max-width:420px;margin:0 auto">
         <div class="card-header">
           <div>
-            <h2 class="card-title">🔐 Вход для организатора</h2>
-            <p class="card-subtitle">Введи секретное слово, которое ты задал при запуске игры.</p>
+            <h2 class="card-title">🔐 Вход админа</h2>
+            <p class="card-subtitle">Введи секретное слово (по умолчанию <code>krasotki</code>).</p>
           </div>
         </div>
         <form id="admin-login-form">
           <div class="form-group">
-            <label for="admin-pass-input">Секретное слово</label>
-            <input type="password" id="admin-pass-input" required placeholder="Введи секретное слово..." />
+            <input type="password" id="admin-pass-input" required placeholder="Секретное слово..." />
           </div>
           <div class="btn-row" style="justify-content:flex-start">
             <button type="submit" class="btn btn-primary">Войти</button>
@@ -1011,7 +1205,8 @@ function renderAdminScreen() {
       const secret = document.getElementById("admin-pass-input").value.trim();
       if (!secret) return;
       const hash = await sha256Hex(`admin:${secret}`);
-      if (hash === state.room.adminHash) {
+      const expected = state.room?.adminHash || (await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`));
+      if (hash === expected) {
         setSavedAdminSecret(secret);
         state.adminAuthorized = true;
         renderAdminScreen();
@@ -1022,165 +1217,48 @@ function renderAdminScreen() {
     return;
   }
 
-  const currentNamesText = state.participants.map((p) => p.name).join("\n");
-  const exclusions = state.room?.exclusions || [];
-  const noMutualChecked = state.room ? Boolean(state.room.noMutual) : true;
-  const shareUrl = baseUrl();
-
-  const namesListForSelect = state.participants.map((p) => p.name);
+  const roster = getRosterList();
 
   appEl.innerHTML = `
-    <div class="stack">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">⚙️ Настройка игры и участников</h2>
-            <p class="card-subtitle">Никаких комнат — просто впиши имена друзей в столбик и нажми «Запустить».</p>
-          </div>
-          <button type="button" class="btn btn-secondary btn-sm" id="admin-to-game-btn">← К игре</button>
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">👀 Кто уже крутил (${roster.filter((p) => p.claimed).length}/${roster.length})</h2>
+          <p class="card-subtitle">Если кто-то случайно нажал чужое имя, сбрось ему отметку.</p>
         </div>
-
-        <form id="admin-setup-form">
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="adm-title">Название игры</label>
-              <input type="text" id="adm-title" required maxlength="80" value="${escapeHtml(
-                state.room?.title || "Тайный Санта"
-              )}" />
-            </div>
-            ${
-              isFirstSetup
-                ? `
-              <div class="form-group">
-                <label for="adm-secret">Секретное слово админа (чтобы заходить только тебе)</label>
-                <input type="text" id="adm-secret" required maxlength="40" value="krasotki" />
-              </div>
-            `
-                : `
-              <div class="form-group">
-                <label>Ссылка для всех друзей</label>
-                <div class="copy-box">
-                  <input type="text" readonly value="${escapeHtml(shareUrl)}" />
-                  <button type="button" class="btn btn-primary btn-sm" id="copy-share-url-btn">Копировать</button>
-                </div>
-              </div>
-            `
-            }
-          </div>
-
-          <div class="form-group">
-            <label for="adm-greeting">Текст на экране приветствия</label>
-            <input type="text" id="adm-greeting" maxlength="200" value="${escapeHtml(
-              state.room?.greeting ||
-                "Волшебство уже рядом! Заходи, нажимай на своё имя и узнай, кому будешь дарить подарок."
-            )}" />
-          </div>
-
-          <div class="form-group">
-            <label for="adm-names">Список участников (каждое имя с новой строки)</label>
-            <textarea id="adm-names" required placeholder="Аня&#10;Даша&#10;Катя&#10;Лиза&#10;Саша">${escapeHtml(
-              currentNamesText
-            )}</textarea>
-            <span class="field-hint">Минимум 3 имени для хорошей игры. Повторяющиеся имена переименуй (например: «Аня К.» и «Аня М.»).</span>
-          </div>
-
-          <label class="checkbox-row">
-            <input type="checkbox" id="adm-no-mutual" ${noMutualChecked ? "checked" : ""} />
-            <span>Запретить взаимные пары (чтобы двое не дарили друг другу)</span>
-          </label>
-
-          <div class="notice notice-green" style="margin-bottom:14px">
-            <strong>Как работает защита от совпадений:</strong> при нажатии кнопки ниже система один раз математически распределяет всех «1 к 1» — у каждого будет ровно один уникальный человек, и два разных друга никогда не получат одного и того же получателя.
-          </div>
-
-          <button type="submit" class="btn btn-festive btn-block" id="adm-save-shuffle-btn">
-            🎲 ${isFirstSetup ? "Перемешать и запустить игру!" : "Сохранить список и перемешать всех заново"}
-          </button>
-        </form>
+        <button type="button" class="btn btn-secondary btn-sm" id="admin-to-game-btn">← К игре</button>
       </div>
 
-      ${
-        !isFirstSetup
-          ? `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">🚫 Исключения <span style="font-weight:400;font-size:0.9rem;color:var(--text-muted)">(необязательно)</span></h2>
-              <p class="card-subtitle">Если двое точно не должны выпасть друг другу — добавь пару и потом нажми «Сохранить и перемешать» выше.</p>
+      <div class="stack" style="gap:10px;margin-bottom:18px">
+        ${roster
+          .map(
+            (p) => `
+          <div class="admin-person-row">
+            <div class="admin-person-left">
+              ${renderPhotoFrameHtml(p, "photo-sm")}
+              <div>
+                <strong>${escapeHtml(p.name)}</strong>
+                <div class="name-tile-sub">${p.claimed ? "✓ Уже открыл(а)" : "⏳ Ждёт"}</div>
+              </div>
             </div>
-          </div>
-
-          ${
-            namesListForSelect.length >= 3
-              ? `
-              <form id="adm-exclusion-form" class="exclusion-row">
-                <select id="adm-ex-a">
-                  ${namesListForSelect
-                    .map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
-                    .join("")}
-                </select>
-                <span style="text-align:center;font-weight:700;color:var(--text-muted)">↔</span>
-                <select id="adm-ex-b">
-                  ${namesListForSelect
-                    .map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
-                    .join("")}
-                </select>
-                <button type="submit" class="btn btn-secondary">Добавить</button>
-              </form>
-            `
-              : `<p class="field-hint">Добавь минимум 3 участников, чтобы настраивать исключения.</p>`
-          }
-
-          <div class="exclusion-tags">
             ${
-              exclusions.length
-                ? exclusions
-                    .map(
-                      (ex, idx) => `
-                    <span class="exclusion-tag">
-                      ${escapeHtml(ex.aName)} ↔ ${escapeHtml(ex.bName)}
-                      <button type="button" data-del-ex="${idx}" title="Убрать">×</button>
-                    </span>
-                  `
-                    )
-                    .join("")
-                : `<span class="field-hint">Исключений пока нет.</span>`
+              p.claimed
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-unclaim-id="${escapeHtml(
+                    p.id
+                  )}">↺ Сбросить</button>`
+                : ""
             }
           </div>
-        </div>
+        `
+          )
+          .join("")}
+      </div>
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">👀 Кто уже крутил рулетку</h2>
-              <p class="card-subtitle">Если кто-то случайно нажал чужое имя, нажми «Сбросить отметку» — и человек сможет выбрать заново. Пары здесь не показываются.</p>
-            </div>
-          </div>
-          <div class="stack" style="gap:10px">
-            ${state.participants
-              .map(
-                (p) => `
-                <div class="admin-row">
-                  <div>
-                    <strong>${escapeHtml(p.name)}</strong>
-                    <div class="name-tile-sub">${p.claimed ? "✓ Уже узнал(а)" : "⏳ Ещё не заходил(а)"}</div>
-                  </div>
-                  ${
-                    p.claimed
-                      ? `<button type="button" class="btn btn-danger-soft btn-sm" data-unclaim-id="${escapeHtml(
-                          p.id
-                        )}">Сбросить отметку</button>`
-                      : ""
-                  }
-                </div>
-              `
-              )
-              .join("")}
-          </div>
-        </div>
-      `
-          : ""
-      }
+      <button type="button" class="btn btn-festive btn-block" id="adm-reshuffle-btn" ${
+        roster.length < 2 ? "disabled" : ""
+      }>
+        🎲 Перемешать всех заново
+      </button>
     </div>
   `;
 
@@ -1189,68 +1267,12 @@ function renderAdminScreen() {
     renderCurrentScreen();
   });
 
-  const copyShareBtn = document.getElementById("copy-share-url-btn");
-  if (copyShareBtn) {
-    copyShareBtn.addEventListener("click", () => {
-      copyText(shareUrl, "Ссылка на сайт скопирована — кидай друзьям в чат!");
-    });
-  }
-
-  if (!isFirstSetup && namesListForSelect.length >= 3) {
-    const selB = document.getElementById("adm-ex-b");
-    if (selB) selB.selectedIndex = 1;
-
-    document.getElementById("adm-exclusion-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const aName = document.getElementById("adm-ex-a").value;
-      const bName = document.getElementById("adm-ex-b").value;
-      if (!aName || !bName || aName === bName) {
-        showToast("Выбери двух разных людей", true);
-        return;
-      }
-      const already = exclusions.some(
-        (ex) =>
-          (ex.aName === aName && ex.bName === bName) ||
-          (ex.aName === bName && ex.bName === aName)
-      );
-      if (already) {
-        showToast("Такое исключение уже добавлено");
-        return;
-      }
-      try {
-        await updateDoc(doc(db, "rooms", GAME_DOC_ID), {
-          exclusions: [...exclusions, { aName, bName }]
-        });
-        showToast("Исключение добавлено! Не забудь нажать «Сохранить и перемешать», чтобы применить.");
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  }
-
-  appEl.querySelectorAll("[data-del-ex]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const idx = Number(btn.getAttribute("data-del-ex"));
-      const next = exclusions.filter((_, i) => i !== idx);
-      try {
-        await updateDoc(doc(db, "rooms", GAME_DOC_ID), { exclusions: next });
-        showToast("Исключение удалено.");
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  });
-
   appEl.querySelectorAll("[data-unclaim-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.getAttribute("data-unclaim-id");
-      const p = state.participants.find((x) => x.id === id);
+      const p = roster.find((x) => x.id === id);
       if (!p) return;
-      if (!confirm(`Сбросить отметку для «${p.name}», чтобы это имя снова можно было нажать?`)) {
-        return;
-      }
+      if (!confirm(`Сбросить отметку для «${p.name}»?`)) return;
       try {
         await updateDoc(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
           claimed: false,
@@ -1264,135 +1286,15 @@ function renderAdminScreen() {
     });
   });
 
-  document.getElementById("admin-setup-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-
-    if (!isFirstSetup && state.participants.some((p) => p.claimed)) {
-      const ok = confirm(
-        "Некоторые участники уже открыли свои имена! Если перемешать заново, все старые пары сбросятся, и каждому нужно будет крутить снова. Продолжить?"
-      );
-      if (!ok) return;
-    }
-
-    const title = document.getElementById("adm-title").value.trim() || "Тайный Санта";
-    const greeting = document.getElementById("adm-greeting").value.trim();
-    const rawNames = document.getElementById("adm-names").value;
-    const noMutual = document.getElementById("adm-no-mutual").checked;
-
-    const names = rawNames
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (names.length < 2) {
-      showToast("Добавь минимум 2 имени (а лучше 3 и больше).", true);
-      return;
-    }
-
-    const seenLower = new Set();
-    for (const n of names) {
-      const low = n.toLowerCase();
-      if (seenLower.has(low)) {
-        showToast(`Имя «${n}» написано два раза — добавь фамилию или инициал, чтобы различать.`, true);
-        return;
-      }
-      seenLower.add(low);
-    }
-
-    const saveBtn = document.getElementById("adm-save-shuffle-btn");
-    saveBtn.disabled = true;
-    saveBtn.textContent = "Перемешиваем...";
-
+  document.getElementById("adm-reshuffle-btn").addEventListener("click", async () => {
+    if (!confirm("Перемешать всех заново? Старые пары и отметки сбросятся.")) return;
     try {
-      let adminHash = state.room?.adminHash || null;
-      if (isFirstSetup) {
-        const secret = document.getElementById("adm-secret").value.trim();
-        if (!secret) {
-          showToast("Придумай секретное слово админа", true);
-          saveBtn.disabled = false;
-          return;
-        }
-        adminHash = await sha256Hex(`admin:${secret}`);
-        setSavedAdminSecret(secret);
-        state.adminAuthorized = true;
-      }
-
-      const gameVersion = randomToken(10);
-      const newParticipants = names.map((name, order) => ({
-        id: `p_${order}_${randomToken(6)}`,
-        name,
-        order
-      }));
-
-      const validExclusions = (state.room?.exclusions || []).filter(
-        (ex) => seenLower.has(ex.aName.toLowerCase()) && seenLower.has(ex.bName.toLowerCase())
-      );
-
-      const pairs = computeBijectionPairs(newParticipants, validExclusions, noMutual);
-
-      // Delete old participant and assignment docs first
-      const oldPartsSnap = await getDocs(collection(db, "rooms", GAME_DOC_ID, "participants"));
-      const ops = [];
-
-      for (const oldDoc of oldPartsSnap.docs) {
-        ops.push({ type: "delete", ref: doc(db, "rooms", GAME_DOC_ID, "participants", oldDoc.id) });
-        ops.push({ type: "delete", ref: doc(db, "rooms", GAME_DOC_ID, "assignments", oldDoc.id) });
-      }
-
-      ops.push({
-        type: "set",
-        ref: doc(db, "rooms", GAME_DOC_ID),
-        data: {
-          title,
-          greeting,
-          gameVersion,
-          noMutual,
-          exclusions: validExclusions,
-          adminHash,
-          updatedAt: serverTimestamp()
-        }
-      });
-
-      for (const { giver, recipient } of pairs) {
-        ops.push({
-          type: "set",
-          ref: doc(db, "rooms", GAME_DOC_ID, "participants", giver.id),
-          data: {
-            name: giver.name,
-            order: giver.order,
-            claimed: false,
-            claimedAt: null
-          }
-        });
-        ops.push({
-          type: "set",
-          ref: doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id),
-          data: {
-            targetId: recipient.id,
-            targetName: recipient.name,
-            gameVersion
-          }
-        });
-      }
-
-      for (let i = 0; i < ops.length; i += 400) {
-        const batch = writeBatch(db);
-        for (const op of ops.slice(i, i + 400)) {
-          if (op.type === "delete") batch.delete(op.ref);
-          if (op.type === "set") batch.set(op.ref, op.data);
-        }
-        await batch.commit();
-      }
-
+      await ensureGameInitialized(true);
       setSavedClaim(null);
-      showToast("Готово! Все участники честно перемешаны — скидывай обычную ссылку друзьям!");
+      showToast("Все перемешаны заново!");
     } catch (err) {
       console.error(err);
       showToast(formatError(err), true);
-      saveBtn.disabled = false;
-      saveBtn.textContent = isFirstSetup
-        ? "Перемешать и запустить игру!"
-        : "Сохранить список и перемешать всех заново";
     }
   });
 }

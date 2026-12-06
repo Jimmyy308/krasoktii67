@@ -1,0 +1,59 @@
+// Список участников, их фотографии и персональная музыка
+export const PARTICIPANTS = [
+  {
+    id: "ivan_nevskiy",
+    name: "Иван Невский",
+    photo: "./photos/ivan_nevskiy.jpg",
+    photoPos: "center center",
+    music: "./music/ivan_nevskiy.mp3"
+  },
+  {
+    id: "vadim_mannaev",
+    name: "Вадим Маннаев",
+    photo: "./photos/vadim_mannaev.jpg",
+    photoPos: "center 28%",
+    music: "./music/vadim_mannaev.mp3"
+  },
+  {
+    id: "yana_khasanova",
+    name: "Яна Хасанова",
+    photo: "./photos/yana_khasanova.jpg",
+    photoPos: "center 28%",
+    music: "./music/yana_khasanova.mp3"
+  },
+  {
+    id: "marika_aznalina",
+    name: "Марика Азналина",
+    photo: "./photos/marika_aznalina.jpg",
+    photoPos: "center 78%",
+    music: "./music/marika_aznalina.mp3"
+  },
+  {
+    id: "aleksandr_solomko",
+    name: "Александр Соломко",
+    photo: "./photos/aleksandr_solomko.jpg",
+    photoPos: "center 26%",
+    music: "./music/aleksandr_solomko.mp3"
+  },
+  {
+    id: "anton_andreev",
+    name: "Антон Андреев",
+    photo: "./photos/anton_andreev.jpg",
+    photoPos: "center 28%",
+    music: "./music/anton_andreev.mp3"
+  },
+  {
+    id: "anastasiya_chikunova",
+    name: "Анастасия Чикунова",
+    photo: "./photos/anastasiya_chikunova.jpg",
+    photoPos: "center 18%",
+    music: "./music/anastasiya_chikunova.mp3"
+  },
+  {
+    id: "veronika_melnikova",
+    name: "Вероника Мельникова",
+    photo: "./photos/veronika_melnikova.jpg",
+    photoPos: "center 36%",
+    music: "./music/veronika_melnikova.mp3"
+  }
+];
