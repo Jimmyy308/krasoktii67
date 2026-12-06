@@ -215,60 +215,75 @@ function setSavedClaim(data) {
 
 /* ---------------- Holiday Music, Per-Person Audio & Sound FX ---------------- */
 
+const HOLIDAY_TRACK = "./music/holiday.wav";
 const SILENT_WAV =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
-const personAudio = new Audio();
-personAudio.loop = true;
-personAudio.preload = "auto";
-personAudio.volume = 0.85;
+if (navigator.audioSession) {
+  try {
+    navigator.audioSession.type = "playback";
+  } catch {
+    // ignore
+  }
+}
+
+const mainAudio = new Audio();
+mainAudio.loop = true;
+mainAudio.preload = "auto";
+mainAudio.setAttribute("playsinline", "");
 
 function unlockPersonAudio() {
-  if (personAudio.src && !personAudio.paused) return;
-  const prevSrc = personAudio.src;
+  if (!mainAudio.paused) return;
+  const prevSrc = mainAudio.getAttribute("src");
   if (!prevSrc) {
-    personAudio.src = SILENT_WAV;
+    mainAudio.src = SILENT_WAV;
   }
-  personAudio.muted = true;
-  const p = personAudio.play();
+  mainAudio.muted = true;
+  const p = mainAudio.play();
   if (p && typeof p.then === "function") {
     p.then(() => {
-      personAudio.pause();
-      personAudio.muted = false;
-      if (!prevSrc) personAudio.removeAttribute("src");
+      if (!state.musicPlaying && !state.personMusicActive) {
+        mainAudio.pause();
+        mainAudio.muted = false;
+        if (!prevSrc) mainAudio.removeAttribute("src");
+      } else {
+        mainAudio.muted = false;
+      }
     }).catch(() => {
-      personAudio.muted = false;
+      mainAudio.muted = false;
     });
   } else {
-    personAudio.muted = false;
+    mainAudio.muted = false;
   }
 }
 
 function stopPersonMusic() {
-  personAudio.pause();
-  personAudio.removeAttribute("src");
+  mainAudio.pause();
+  mainAudio.removeAttribute("src");
   state.personMusicActive = false;
   state.currentPersonTrack = "";
+  state.musicPlaying = false;
+  updateMusicButton();
 }
 
 async function playPersonMusic(person) {
   const trackUrl = person?.music || "";
   if (!trackUrl) return false;
 
-  AudioEngine.stopMusic();
   state.currentPersonTrack = trackUrl;
   state.personMusicActive = true;
   state.musicPlaying = true;
   updateMusicButton();
 
-  if (personAudio.getAttribute("src") !== trackUrl) {
-    personAudio.src = trackUrl;
+  if (mainAudio.getAttribute("src") !== trackUrl) {
+    mainAudio.src = trackUrl;
   }
-  personAudio.muted = false;
-  personAudio.currentTime = 0;
+  mainAudio.muted = false;
+  mainAudio.volume = 0.85;
+  mainAudio.currentTime = 0;
 
   try {
-    await personAudio.play();
+    await mainAudio.play();
     return true;
   } catch {
     state.musicPlaying = false;
@@ -279,41 +294,19 @@ async function playPersonMusic(person) {
 
 const AudioEngine = (() => {
   let ctx = null;
-  let loopTimer = null;
-  let noteIndex = 0;
 
   const N = {
-    G4: 392.0, A4: 440.0, B4: 493.88,
-    C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.0
+    C5: 523.25, E5: 659.25, G5: 783.99
   };
 
-  const MELODY = [
-    [N.E5, 1], [N.E5, 1], [N.E5, 2],
-    [N.E5, 1], [N.E5, 1], [N.E5, 2],
-    [N.E5, 1], [N.G5, 1], [N.C5, 1.5], [N.D5, 0.5], [N.E5, 4],
-    [N.F5, 1], [N.F5, 1], [N.F5, 1.5], [N.F5, 0.5],
-    [N.F5, 1], [N.E5, 1], [N.E5, 1], [N.E5, 0.5], [N.E5, 0.5],
-    [N.E5, 1], [N.D5, 1], [N.D5, 1], [N.E5, 1], [N.D5, 2], [N.G5, 2],
-
-    [N.E5, 1], [N.E5, 1], [N.E5, 2],
-    [N.E5, 1], [N.E5, 1], [N.E5, 2],
-    [N.E5, 1], [N.G5, 1], [N.C5, 1.5], [N.D5, 0.5], [N.E5, 4],
-    [N.F5, 1], [N.F5, 1], [N.F5, 1.5], [N.F5, 0.5],
-    [N.F5, 1], [N.E5, 1], [N.E5, 1], [N.E5, 0.5], [N.E5, 0.5],
-    [N.G5, 1], [N.G5, 1], [N.F5, 1], [N.D5, 1], [N.C5, 4],
-
-    [N.G4, 1], [N.C5, 1], [N.C5, 0.5], [N.D5, 0.5], [N.C5, 0.5], [N.B4, 0.5],
-    [N.A4, 1], [N.A4, 1], [N.A4, 1],
-    [N.D5, 1], [N.D5, 0.5], [N.E5, 0.5], [N.D5, 0.5], [N.C5, 0.5],
-    [N.B4, 1], [N.G4, 1], [N.G4, 1],
-    [N.E5, 1], [N.E5, 0.5], [N.F5, 0.5], [N.E5, 0.5], [N.D5, 0.5],
-    [N.C5, 1], [N.A4, 1], [N.G4, 0.5], [N.G4, 0.5],
-    [N.A4, 1], [N.D5, 1], [N.B4, 1], [N.C5, 3]
-  ];
-
-  const BEAT_MS = 320;
-
   function ensureContext() {
+    if (navigator.audioSession) {
+      try {
+        navigator.audioSession.type = "playback";
+      } catch {
+        // ignore
+      }
+    }
     if (!ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
@@ -358,39 +351,58 @@ const AudioEngine = (() => {
     osc2.stop(stopAt);
   }
 
-  function scheduleNext() {
-    if (!state.musicPlaying) return;
-    const [freq, beats] = MELODY[noteIndex % MELODY.length];
-    noteIndex = (noteIndex + 1) % MELODY.length;
-
-    playBellNote(freq, (beats * BEAT_MS) / 1000, 0.085);
-    if (noteIndex % 4 === 1) {
-      playBellNote(freq / 2, 0.9, 0.035);
-    }
-
-    loopTimer = setTimeout(scheduleNext, beats * BEAT_MS);
-  }
-
   function startMusic() {
     ensureContext();
-    if (state.musicPlaying) return;
+    state.personMusicActive = false;
+    state.currentPersonTrack = "";
+    if (mainAudio.getAttribute("src") !== HOLIDAY_TRACK) {
+      mainAudio.src = HOLIDAY_TRACK;
+    }
+    mainAudio.muted = false;
+    mainAudio.volume = 0.65;
+    mainAudio.loop = true;
+
     state.musicPlaying = true;
     updateMusicButton();
-    scheduleNext();
+
+    const p = mainAudio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch(() => {
+        state.musicPlaying = false;
+        updateMusicButton();
+      });
+    }
   }
 
   function stopMusic() {
-    state.musicPlaying = false;
-    if (loopTimer) {
-      clearTimeout(loopTimer);
-      loopTimer = null;
+    if (!state.personMusicActive) {
+      mainAudio.pause();
     }
+    state.musicPlaying = false;
     updateMusicButton();
   }
 
   function toggleMusic() {
-    if (state.musicPlaying) stopMusic();
-    else startMusic();
+    if (state.personMusicActive && state.currentPersonTrack) {
+      if (!mainAudio.paused) {
+        mainAudio.pause();
+        state.musicPlaying = false;
+      } else {
+        mainAudio.play().then(() => {
+          state.musicPlaying = true;
+          updateMusicButton();
+        }).catch(() => {});
+        state.musicPlaying = true;
+      }
+      updateMusicButton();
+      return;
+    }
+
+    if (state.musicPlaying && !mainAudio.paused) {
+      stopMusic();
+    } else {
+      startMusic();
+    }
   }
 
   function playTick() {
@@ -480,7 +492,6 @@ const AudioEngine = (() => {
     if (!c) return;
     const now = c.currentTime;
 
-    // Deep impact boom
     const sub = c.createOscillator();
     const subGain = c.createGain();
     sub.type = "sine";
@@ -494,7 +505,6 @@ const AudioEngine = (() => {
     sub.start(now);
     sub.stop(now + 0.68);
 
-    // Bright royal chime chord
     [N.C5, N.E5, N.G5, N.C5 * 2].forEach((freq, idx) => {
       setTimeout(() => playBellNote(freq, 0.9, 0.13), idx * 55);
     });
@@ -518,20 +528,6 @@ function updateMusicButton() {
 }
 
 musicToggleBtn.addEventListener("click", () => {
-  if (state.personMusicActive && state.currentPersonTrack) {
-    if (!personAudio.paused) {
-      personAudio.pause();
-      state.musicPlaying = false;
-    } else {
-      personAudio.play().then(() => {
-        state.musicPlaying = true;
-        updateMusicButton();
-      }).catch(() => {});
-      state.musicPlaying = true;
-    }
-    updateMusicButton();
-    return;
-  }
   AudioEngine.toggleMusic();
 });
 
@@ -913,6 +909,8 @@ async function initApp() {
   document.getElementById("brand-home").addEventListener("click", (e) => {
     e.preventDefault();
     stopPersonMusic();
+    state.adminAuthorized = false;
+    state.revealedTarget = null;
     state.screen = "welcome";
     renderCurrentScreen();
   });
@@ -1103,7 +1101,6 @@ function renderWelcomeScreen() {
 
   document.getElementById("enter-with-music-btn").addEventListener("click", () => {
     stopCountdownTimer();
-    unlockPersonAudio();
     AudioEngine.startMusic();
     proceedFromWelcome(true);
   });
@@ -1504,8 +1501,12 @@ function renderResultScreen(justRevealed = false) {
 
   appEl.innerHTML = `
     <div class="card roulette-card">
-      <div class="pill pill-red" style="margin-bottom:10px">🎅 Для: ${escapeHtml(data.myName)}</div>
-      <h2>Ты даришь подарок:</h2>
+      <div class="pill pill-red" style="margin-bottom:10px">${
+        data.isPreview
+          ? "👁️ Предпросмотр карточки (без сохранения в игру)"
+          : `🎅 Для: ${escapeHtml(data.myName)}`
+      }</div>
+      <h2>${data.isPreview ? "Выпала карточка:" : "Ты даришь подарок:"}</h2>
 
       <div class="roulette-window ${windowThemeClass}">
         ${
@@ -1532,10 +1533,19 @@ function renderResultScreen(justRevealed = false) {
       </div>
 
       <p class="card-subtitle" style="max-width:420px;margin:0 auto 20px">
-        Никому не говори! Результат уже сохранён в твоём браузере.
+        ${
+          data.isPreview
+            ? "Это тестовый показ только для тебя — ничьи пары и отметки в игре не изменились."
+            : "Никому не говори! Результат уже сохранён в твоём браузере."
+        }
       </p>
 
       <div class="btn-row">
+        ${
+          data.isPreview
+            ? `<button type="button" class="btn btn-primary" id="preview-back-admin-btn">← Назад в админку</button>`
+            : ""
+        }
         <button type="button" class="btn btn-secondary" id="toggle-hide-target-btn">
           ${state.hideTarget ? "👁️ Показать" : "🙈 Скрыть с экрана"}
         </button>
@@ -1547,6 +1557,19 @@ function renderResultScreen(justRevealed = false) {
       </div>
     </div>
   `;
+
+  const backAdminBtn = document.getElementById("preview-back-admin-btn");
+  if (backAdminBtn) {
+    backAdminBtn.addEventListener("click", () => {
+      stopPersonMusic();
+      AudioEngine.stopMusic();
+      state.musicPlaying = false;
+      updateMusicButton();
+      state.revealedTarget = null;
+      state.screen = "admin";
+      renderCurrentScreen();
+    });
+  }
 
   document.getElementById("toggle-hide-target-btn").addEventListener("click", () => {
     state.hideTarget = !state.hideTarget;
@@ -1642,13 +1665,18 @@ function renderAdminScreen() {
                 <div class="name-tile-sub">${p.claimed ? "✓ Уже открыл(а)" : "⏳ Ждёт"}</div>
               </div>
             </div>
-            ${
-              p.claimed
-                ? `<button type="button" class="btn btn-secondary btn-sm" data-unclaim-id="${escapeHtml(
-                    p.id
-                  )}">↺ Сбросить</button>`
-                : ""
-            }
+            <div class="btn-row" style="gap:8px">
+              <button type="button" class="btn btn-soft btn-sm" data-preview-id="${escapeHtml(
+                p.id
+              )}">🎬 Проверить</button>
+              ${
+                p.claimed
+                  ? `<button type="button" class="btn btn-secondary btn-sm" data-unclaim-id="${escapeHtml(
+                      p.id
+                    )}">↺ Сбросить</button>`
+                  : ""
+              }
+            </div>
           </div>
         `
           )
@@ -1667,6 +1695,41 @@ function renderAdminScreen() {
     state.adminAuthorized = false;
     state.screen = "welcome";
     renderCurrentScreen();
+  });
+
+  appEl.querySelectorAll("[data-preview-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-preview-id");
+      const person = roster.find((x) => x.id === id);
+      if (!person) return;
+
+      stopPersonMusic();
+      AudioEngine.stopMusic();
+      unlockPersonAudio();
+
+      state.screen = "spinning";
+      await runSwampFishingAnimation("Админ-просмотр", person, () => {
+        if (person.boom) {
+          triggerRoyalBoom(person);
+        } else if (!person.music) {
+          AudioEngine.playRevealFanfare();
+        }
+        if (person.music) {
+          playPersonMusic(person);
+        }
+        launchConfetti();
+      });
+
+      state.revealedTarget = {
+        myName: "Админ-просмотр",
+        targetId: person.id,
+        targetName: person.name,
+        isPreview: true
+      };
+      state.hideTarget = false;
+      state.screen = "result";
+      renderResultScreen(true);
+    });
   });
 
   appEl.querySelectorAll("[data-unclaim-id]").forEach((btn) => {
