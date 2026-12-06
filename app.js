@@ -3,14 +3,13 @@ import {
   getFirestore,
   doc,
   getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  addDoc,
+  getDocs,
   collection,
   query,
   orderBy,
   onSnapshot,
+  runTransaction,
+  updateDoc,
   serverTimestamp,
   writeBatch
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
@@ -19,60 +18,33 @@ import { firebaseConfig } from "./firebase-config.js";
 const firebaseApp = initializeApp(firebaseConfig);
 const db = getFirestore(firebaseApp);
 
-const STORAGE_KEY = "secret_santa_rooms_v1";
-const SNOW_STORAGE_KEY = "secret_santa_snow_v1";
-
-const WISHLIST_CHIPS = [
-  "Книги",
-  "Уютный плед / свечи",
-  "Чай, кофе, сладости",
-  "Косметика и уход",
-  "Настольные игры",
-  "Кружка / термос",
-  "Носки с принтом",
-  "Подарочный сертификат"
-];
-
-const GIFT_STATUS_LABELS = {
-  looking: { icon: "🔍", santa: "Ищу идею", recipient: "Твой Санта пока выбирает подарок" },
-  bought: { icon: "🛍️", santa: "Подарок куплен", recipient: "Твой Санта уже купил подарок!" },
-  packed: { icon: "🎁", santa: "Упакован и готов", recipient: "Подарок уже упакован и ждёт вручения!" }
-};
+const GAME_DOC_ID = "main";
+const CLAIM_STORAGE_KEY = "santa_single_claim_v2";
+const ADMIN_STORAGE_KEY = "santa_single_admin_v2";
+const SNOW_STORAGE_KEY = "santa_snow_v2";
 
 const appEl = document.getElementById("app");
-const topbarActionsEl = document.getElementById("topbar-actions");
-const toastContainerEl = document.getElementById("toast-container");
+const brandTitleEl = document.getElementById("brand-title");
+const musicToggleBtn = document.getElementById("music-toggle-btn");
+const snowToggleBtn = document.getElementById("snow-toggle-btn");
+const openAdminBtn = document.getElementById("open-admin-btn");
 const snowLayerEl = document.getElementById("snow-layer");
-const toggleSnowBtn = document.getElementById("toggle-snow-btn");
+const confettiLayerEl = document.getElementById("confetti-layer");
+const toastContainerEl = document.getElementById("toast-container");
 
 const state = {
-  roomId: null,
-  pToken: null,
-  participantId: null,
-  adminToken: null,
-  viewMode: "participant", // "participant" | "admin"
+  screen: "welcome", // "welcome" | "pick" | "confirm" | "spinning" | "result" | "admin"
   room: null,
   participants: [],
-  assignment: null,
-  inbox: null,
-  adminPrivateKeyJwk: null,
-  revealOpen: false,
-  editingMyWishlist: false,
-  myGiftStatus: "looking",
-  recipientGiftStatus: "looking",
-  unsubscribes: [],
-  santaChatUnsub: null,
-  inboxChatUnsub: null,
-  santaChatStatusUnsub: null,
-  inboxChatStatusUnsub: null,
-  activeSantaChatId: null,
-  activeInboxChatId: null,
-  lastSantaMsgs: null,
-  lastInboxMsgs: null,
-  secretResultUnsubs: []
+  pendingPick: null,
+  revealedTarget: null,
+  hideTarget: false,
+  adminAuthorized: false,
+  musicPlaying: false,
+  unsubscribes: []
 };
 
-/* ---------------- Utility & Crypto Helpers ---------------- */
+/* ---------------- Utilities & SHA-256 ---------------- */
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -88,42 +60,29 @@ function showToast(message, isError = false) {
   toast.className = `toast${isError ? " error" : ""}`;
   toast.textContent = message;
   toastContainerEl.appendChild(toast);
-  setTimeout(() => {
-    toast.remove();
-  }, 3600);
+  setTimeout(() => toast.remove(), 3500);
 }
 
 function formatError(err) {
   const code = err?.code || "";
   if (code === "permission-denied") {
-    return "Нет доступа к базе Firestore. Вставь правила из файла firestore.rules в Firebase Console → Firestore Database → Rules и нажми Publish.";
+    return "Нет доступа к базе Firestore. Проверь, что в Firebase Console → Firestore → Rules нажата кнопка Publish.";
   }
   if (code === "unavailable" || code === "failed-precondition") {
-    return "База Firestore недоступна. Проверь, что в Firebase Console создана Firestore Database и есть интернет.";
+    return "Нет связи с базой Firestore. Проверь интернет и настройки базы.";
   }
   return err?.message || "Произошла ошибка. Попробуй ещё раз.";
 }
 
-function randomChars(length, alphabet) {
+function randomToken(length = 14) {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);
   let out = "";
-  for (let i = 0; i < length; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
-  }
+  for (let i = 0; i < length; i++) out += alphabet[bytes[i] % alphabet.length];
   return out;
 }
 
-function randomToken(length = 24) {
-  return randomChars(length, "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789");
-}
-
-function randomRoomCode() {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  return `${randomChars(4, chars)}-${randomChars(4, chars)}`;
-}
-
-// Pure-JS SHA-256 fallback (used only if crypto.subtle is unavailable over plain HTTP)
 function sha256Fallback(asciiStr) {
   const utf8 = unescape(encodeURIComponent(asciiStr));
   const mathPow = Math.pow;
@@ -196,172 +155,31 @@ function sha256Fallback(asciiStr) {
 async function sha256Hex(text) {
   if (window.crypto?.subtle?.digest) {
     const data = new TextEncoder().encode(text);
-    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-    return Array.from(new Uint8Array(hashBuffer))
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(buf))
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
   }
   return sha256Fallback(text);
 }
 
-async function participantIdFromToken(pToken) {
-  const digest = await sha256Hex(`p:${pToken}`);
-  return digest.slice(0, 20);
+function getInitials(name) {
+  const words = (name || "?").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (name || "?").trim().slice(0, 2).toUpperCase();
 }
 
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
+function baseUrl() {
+  const u = new URL(window.location.href);
+  u.search = "";
+  u.hash = "";
+  return u.toString();
 }
 
-function base64ToArrayBuffer(base64) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
-
-async function generateRoomKeyPair() {
-  if (!window.crypto?.subtle) return null;
-  const pair = await crypto.subtle.generateKey(
-    {
-      name: "RSA-OAEP",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256"
-    },
-    true,
-    ["encrypt", "decrypt"]
-  );
-  const publicKeyJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-  const privateKeyJwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
-  return { publicKeyJwk, privateKeyJwk };
-}
-
-async function encryptTokenForAdmin(publicKeyJwk, token) {
-  if (publicKeyJwk && window.crypto?.subtle) {
-    const key = await crypto.subtle.importKey(
-      "jwk",
-      publicKeyJwk,
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["encrypt"]
-    );
-    const encoded = new TextEncoder().encode(token);
-    const cipher = await crypto.subtle.encrypt({ name: "RSA-OAEP" }, key, encoded);
-    return `rsa:${arrayBufferToBase64(cipher)}`;
-  }
-  return `b64:${btoa(unescape(encodeURIComponent(token)))}`;
-}
-
-async function decryptTokenByAdmin(privateKeyJwk, encrypted) {
-  if (!encrypted) return null;
-  if (encrypted.startsWith("rsa:")) {
-    if (!privateKeyJwk || !window.crypto?.subtle) {
-      throw new Error("Не найден ключ организатора для расшифровки ссылок.");
-    }
-    const key = await crypto.subtle.importKey(
-      "jwk",
-      privateKeyJwk,
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["decrypt"]
-    );
-    const buffer = base64ToArrayBuffer(encrypted.slice(4));
-    const plain = await crypto.subtle.decrypt({ name: "RSA-OAEP" }, key, buffer);
-    return new TextDecoder().decode(plain);
-  }
-  if (encrypted.startsWith("b64:")) {
-    return decodeURIComponent(escape(atob(encrypted.slice(4))));
-  }
-  return encrypted;
-}
-
-/* ---------------- Local Storage ---------------- */
-
-function readRoomStore() {
-  try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-  } catch {
-    return {};
-  }
-}
-
-function writeRoomStore(store) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function getSavedRoomSession(roomId) {
-  const store = readRoomStore();
-  return store[roomId] || null;
-}
-
-function saveRoomSession(roomId, patch) {
-  const store = readRoomStore();
-  const prev = store[roomId] || { roomId };
-  store[roomId] = {
-    ...prev,
-    ...patch,
-    roomId,
-    updatedAt: Date.now()
-  };
-  writeRoomStore(store);
-}
-
-function getRecentRooms() {
-  const store = readRoomStore();
-  return Object.values(store)
-    .filter((r) => r && r.roomId)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-}
-
-/* ---------------- URL & Clipboard ---------------- */
-
-function baseAppUrl() {
-  const url = new URL(window.location.href);
-  url.search = "";
-  url.hash = "";
-  return url.toString();
-}
-
-function buildInviteUrl(roomId) {
-  const url = new URL(baseAppUrl());
-  url.searchParams.set("room", roomId);
-  return url.toString();
-}
-
-function buildParticipantUrl(roomId, pToken) {
-  const url = new URL(baseAppUrl());
-  url.searchParams.set("room", roomId);
-  url.searchParams.set("p", pToken);
-  return url.toString();
-}
-
-function buildAdminUrl(roomId, adminToken) {
-  const url = new URL(baseAppUrl());
-  url.searchParams.set("room", roomId);
-  url.searchParams.set("admin", adminToken);
-  return url.toString();
-}
-
-function buildTelegramShareUrl(url, text) {
-  return `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(text)}`;
-}
-
-async function copyText(text, successMsg = "Скопировано в буфер обмена!") {
+async function copyText(text, msg = "Ссылка скопирована!") {
   try {
     await navigator.clipboard.writeText(text);
-    showToast(successMsg);
+    showToast(msg);
   } catch {
     const tmp = document.createElement("textarea");
     tmp.value = text;
@@ -371,69 +189,241 @@ async function copyText(text, successMsg = "Скопировано в буфер
     tmp.select();
     document.execCommand("copy");
     tmp.remove();
-    showToast(successMsg);
+    showToast(msg);
   }
 }
 
-function extractRoomCode(input) {
-  const trimmed = (input || "").trim();
-  if (!trimmed) return "";
+/* ---------------- Local Storage ---------------- */
+
+function getSavedClaim() {
   try {
-    const url = new URL(trimmed);
-    const param = url.searchParams.get("room");
-    if (param) return param.trim().toUpperCase();
+    return JSON.parse(localStorage.getItem(CLAIM_STORAGE_KEY) || "null");
   } catch {
-    // Not a URL, treat as direct code
+    return null;
   }
-  return trimmed.toUpperCase();
 }
 
-function formatDateRu(isoDate) {
-  if (!isoDate) return "";
-  const parts = isoDate.split("-");
-  if (parts.length !== 3) return isoDate;
-  return `${parts[2]}.${parts[1]}.${parts[0]}`;
-}
-
-function getInitials(name) {
-  const clean = (name || "?").trim();
-  const words = clean.split(/\s+/).filter(Boolean);
-  if (words.length >= 2) {
-    return (words[0][0] + words[1][0]).toUpperCase();
+function setSavedClaim(data) {
+  try {
+    if (!data) localStorage.removeItem(CLAIM_STORAGE_KEY);
+    else localStorage.setItem(CLAIM_STORAGE_KEY, JSON.stringify(data));
+  } catch {
+    // ignore
   }
-  return clean.slice(0, 2).toUpperCase();
 }
 
-/* ---------------- Snow Animation ---------------- */
+function getSavedAdminSecret() {
+  try {
+    return localStorage.getItem(ADMIN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function setSavedAdminSecret(secret) {
+  try {
+    if (!secret) localStorage.removeItem(ADMIN_STORAGE_KEY);
+    else localStorage.setItem(ADMIN_STORAGE_KEY, secret);
+  } catch {
+    // ignore
+  }
+}
+
+/* ---------------- Holiday Music & Sound FX (Web Audio API) ---------------- */
+
+const AudioEngine = (() => {
+  let ctx = null;
+  let loopTimer = null;
+  let noteIndex = 0;
+
+  // Notes in Hz
+  const N = {
+    C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.0, A4: 440.0, B4: 493.88,
+    C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.0
+  };
+
+  // Gentle festive music-box melody: Jingle Bells + We Wish You a Merry Christmas
+  const MELODY = [
+    // Jingle Bells chorus
+    [N.E5, 1], [N.E5, 1], [N.E5, 2],
+    [N.E5, 1], [N.E5, 1], [N.E5, 2],
+    [N.E5, 1], [N.G5, 1], [N.C5, 1.5], [N.D5, 0.5], [N.E5, 4],
+    [N.F5, 1], [N.F5, 1], [N.F5, 1.5], [N.F5, 0.5],
+    [N.F5, 1], [N.E5, 1], [N.E5, 1], [N.E5, 0.5], [N.E5, 0.5],
+    [N.E5, 1], [N.D5, 1], [N.D5, 1], [N.E5, 1], [N.D5, 2], [N.G5, 2],
+
+    [N.E5, 1], [N.E5, 1], [N.E5, 2],
+    [N.E5, 1], [N.E5, 1], [N.E5, 2],
+    [N.E5, 1], [N.G5, 1], [N.C5, 1.5], [N.D5, 0.5], [N.E5, 4],
+    [N.F5, 1], [N.F5, 1], [N.F5, 1.5], [N.F5, 0.5],
+    [N.F5, 1], [N.E5, 1], [N.E5, 1], [N.E5, 0.5], [N.E5, 0.5],
+    [N.G5, 1], [N.G5, 1], [N.F5, 1], [N.D5, 1], [N.C5, 4],
+
+    // We Wish You a Merry Christmas
+    [N.G4, 1], [N.C5, 1], [N.C5, 0.5], [N.D5, 0.5], [N.C5, 0.5], [N.B4, 0.5],
+    [N.A4, 1], [N.A4, 1], [N.A4, 1],
+    [N.D5, 1], [N.D5, 0.5], [N.E5, 0.5], [N.D5, 0.5], [N.C5, 0.5],
+    [N.B4, 1], [N.G4, 1], [N.G4, 1],
+    [N.E5, 1], [N.E5, 0.5], [N.F5, 0.5], [N.E5, 0.5], [N.D5, 0.5],
+    [N.C5, 1], [N.A4, 1], [N.G4, 0.5], [N.G4, 0.5],
+    [N.A4, 1], [N.D5, 1], [N.B4, 1], [N.C5, 3]
+  ];
+
+  const BEAT_MS = 320;
+
+  function ensureContext() {
+    if (!ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      ctx = new AudioCtx();
+    }
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }
+
+  function playBellNote(freq, durationSec, volume = 0.09) {
+    const c = ensureContext();
+    if (!c) return;
+    const now = c.currentTime;
+
+    const osc1 = c.createOscillator();
+    const osc2 = c.createOscillator();
+    const gain = c.createGain();
+
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(freq, now);
+
+    osc2.type = "triangle";
+    osc2.frequency.setValueAtTime(freq * 2, now);
+
+    const osc2Gain = c.createGain();
+    osc2Gain.gain.setValueAtTime(0.18, now);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.35, durationSec * 1.15));
+
+    osc1.connect(gain);
+    osc2.connect(osc2Gain);
+    osc2Gain.connect(gain);
+    gain.connect(c.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    const stopAt = now + Math.max(0.4, durationSec * 1.25);
+    osc1.stop(stopAt);
+    osc2.stop(stopAt);
+  }
+
+  function scheduleNext() {
+    if (!state.musicPlaying) return;
+    const [freq, beats] = MELODY[noteIndex % MELODY.length];
+    noteIndex = (noteIndex + 1) % MELODY.length;
+
+    playBellNote(freq, (beats * BEAT_MS) / 1000, 0.085);
+    // Soft bass sparkle on downbeats
+    if (noteIndex % 4 === 1) {
+      playBellNote(freq / 2, 0.9, 0.035);
+    }
+
+    loopTimer = setTimeout(scheduleNext, beats * BEAT_MS);
+  }
+
+  function startMusic() {
+    ensureContext();
+    if (state.musicPlaying) return;
+    state.musicPlaying = true;
+    updateMusicButton();
+    scheduleNext();
+  }
+
+  function stopMusic() {
+    state.musicPlaying = false;
+    if (loopTimer) {
+      clearTimeout(loopTimer);
+      loopTimer = null;
+    }
+    updateMusicButton();
+  }
+
+  function toggleMusic() {
+    if (state.musicPlaying) stopMusic();
+    else startMusic();
+  }
+
+  function playTick() {
+    const c = ensureContext();
+    if (!c) return;
+    playBellNote(880 + Math.random() * 140, 0.08, 0.05);
+  }
+
+  function playRevealFanfare() {
+    const c = ensureContext();
+    if (!c) return;
+    [N.C5, N.E5, N.G5, N.C5 * 2].forEach((freq, idx) => {
+      setTimeout(() => playBellNote(freq, 0.75, 0.11), idx * 95);
+    });
+  }
+
+  return { startMusic, stopMusic, toggleMusic, playTick, playRevealFanfare };
+})();
+
+function updateMusicButton() {
+  musicToggleBtn.textContent = state.musicPlaying ? "🔊 Музыка: вкл" : "🔇 Музыка: выкл";
+}
+
+musicToggleBtn.addEventListener("click", () => {
+  AudioEngine.toggleMusic();
+});
+
+/* ---------------- Snow & Confetti ---------------- */
 
 function initSnow() {
-  const saved = localStorage.getItem(SNOW_STORAGE_KEY);
-  const enabled = saved !== "off";
-  applySnowState(enabled);
+  const enabled = localStorage.getItem(SNOW_STORAGE_KEY) !== "off";
+  applySnow(enabled);
 
-  toggleSnowBtn.addEventListener("click", () => {
-    const currentlyHidden = snowLayerEl.classList.contains("hidden");
-    const nextEnabled = currentlyHidden;
-    localStorage.setItem(SNOW_STORAGE_KEY, nextEnabled ? "on" : "off");
-    applySnowState(nextEnabled);
+  snowToggleBtn.addEventListener("click", () => {
+    const next = snowLayerEl.classList.contains("hidden");
+    localStorage.setItem(SNOW_STORAGE_KEY, next ? "on" : "off");
+    applySnow(next);
   });
 }
 
-function applySnowState(enabled) {
+function applySnow(enabled) {
   snowLayerEl.classList.toggle("hidden", !enabled);
-  toggleSnowBtn.textContent = enabled ? "❄️ Снег: вкл" : "❄️ Снег: выкл";
+  snowToggleBtn.textContent = enabled ? "❄️ Снег: вкл" : "❄️ Снег: выкл";
   if (enabled && snowLayerEl.childElementCount === 0) {
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 28; i++) {
       const flake = document.createElement("span");
       flake.className = "snowflake";
       flake.textContent = i % 3 === 0 ? "❄" : "•";
-      flake.style.left = `${(i * 4.2 + Math.random() * 3) % 100}%`;
-      flake.style.fontSize = `${10 + Math.random() * 12}px`;
-      flake.style.animationDuration = `${8 + Math.random() * 10}s`;
+      flake.style.left = `${(i * 3.7 + Math.random() * 2.5) % 100}%`;
+      flake.style.fontSize = `${10 + Math.random() * 13}px`;
+      flake.style.animationDuration = `${7 + Math.random() * 9}s`;
       flake.style.animationDelay = `${-Math.random() * 12}s`;
       snowLayerEl.appendChild(flake);
     }
   }
+}
+
+function launchConfetti() {
+  confettiLayerEl.innerHTML = "";
+  const colors = ["#c63637", "#d99b26", "#26996f", "#ffffff", "#ffe39b"];
+  for (let i = 0; i < 55; i++) {
+    const piece = document.createElement("span");
+    piece.className = "confetti-piece";
+    piece.style.left = `${Math.random() * 100}%`;
+    piece.style.backgroundColor = colors[i % colors.length];
+    piece.style.setProperty("--drift", `${(Math.random() - 0.5) * 180}px`);
+    piece.style.animationDuration = `${2.1 + Math.random() * 1.6}s`;
+    piece.style.animationDelay = `${Math.random() * 0.3}s`;
+    confettiLayerEl.appendChild(piece);
+  }
+  setTimeout(() => {
+    confettiLayerEl.innerHTML = "";
+  }, 4200);
 }
 
 /* ---------------- Secret Santa Draw Solver ---------------- */
@@ -449,21 +439,23 @@ function shuffleArray(arr) {
   return copy;
 }
 
-function computeSecretSantaPairs(participants, exclusions = []) {
+function computeBijectionPairs(participants, exclusions = [], noMutual = true) {
   const n = participants.length;
   if (n < 2) {
-    throw new Error("Для жеребьёвки нужно минимум 2 участника (а для интриги лучше от 3).");
+    throw new Error("Нужно минимум 2 участника (а для тайны лучше от 3).");
   }
 
-  const indexById = new Map(participants.map((p, idx) => [p.id, idx]));
+  const indexByName = new Map(
+    participants.map((p, idx) => [p.name.trim().toLowerCase(), idx])
+  );
   const forbidden = Array.from({ length: n }, (_, i) => new Set([i]));
 
   for (const ex of exclusions) {
-    const idxA = indexById.get(ex.a);
-    const idxB = indexById.get(ex.b);
-    if (idxA !== undefined && idxB !== undefined && idxA !== idxB) {
-      forbidden[idxA].add(idxB);
-      forbidden[idxB].add(idxA);
+    const iA = indexByName.get((ex.aName || "").trim().toLowerCase());
+    const iB = indexByName.get((ex.bName || "").trim().toLowerCase());
+    if (iA !== undefined && iB !== undefined && iA !== iB) {
+      forbidden[iA].add(iB);
+      forbidden[iB].add(iA);
     }
   }
 
@@ -475,7 +467,7 @@ function computeSecretSantaPairs(participants, exclusions = []) {
     return list;
   });
 
-  // Sort givers by fewest available choices first (with random tie-break)
+  const enforceNoMutual = Boolean(noMutual && n >= 3);
   const order = shuffleArray(Array.from({ length: n }, (_, i) => i)).sort(
     (a, b) => allowed[a].length - allowed[b].length
   );
@@ -487,7 +479,11 @@ function computeSecretSantaPairs(participants, exclusions = []) {
     if (step === n) return true;
     const giverIdx = order[step];
     const candidates = shuffleArray(allowed[giverIdx].filter((r) => !used[r]));
+
     for (const recipientIdx of candidates) {
+      if (enforceNoMutual && assignment[recipientIdx] === giverIdx) {
+        continue;
+      }
       assignment[giverIdx] = recipientIdx;
       used[recipientIdx] = true;
       if (backtrack(step + 1)) return true;
@@ -499,7 +495,9 @@ function computeSecretSantaPairs(participants, exclusions = []) {
 
   if (!backtrack(0)) {
     throw new Error(
-      "С такими исключениями невозможно распределить всех без совпадений. Удалите одно из ограничений."
+      enforceNoMutual
+        ? "С такими исключениями и запретом взаимных пар не получилось всех распределить. Убери одно исключение или сними галочку «Запретить взаимные пары»."
+        : "С такими исключениями невозможно распределить участников. Убери одно из ограничений."
     );
   }
 
@@ -509,9 +507,9 @@ function computeSecretSantaPairs(participants, exclusions = []) {
   }));
 }
 
-/* ---------------- Listener Cleanup & Navigation ---------------- */
+/* ---------------- Data Subscriptions ---------------- */
 
-function cleanupRoomListeners() {
+function cleanupListeners() {
   while (state.unsubscribes.length) {
     const unsub = state.unsubscribes.pop();
     try {
@@ -520,1937 +518,710 @@ function cleanupRoomListeners() {
       // ignore
     }
   }
-  cleanupSecretResultListeners();
 }
 
-function cleanupSecretResultListeners() {
-  while (state.secretResultUnsubs.length) {
-    const unsub = state.secretResultUnsubs.pop();
-    try {
-      unsub();
-    } catch {
-      // ignore
-    }
-  }
-  cleanupChatListeners();
+function isEditingAdminForm() {
+  const active = document.activeElement;
+  return Boolean(active && active.closest && active.closest("#admin-setup-form"));
 }
 
-function cleanupChatListeners() {
-  for (const key of [
-    "santaChatUnsub",
-    "inboxChatUnsub",
-    "santaChatStatusUnsub",
-    "inboxChatStatusUnsub"
-  ]) {
-    if (state[key]) {
-      try {
-        state[key]();
-      } catch {
-        // ignore
-      }
-      state[key] = null;
-    }
-  }
-  state.activeSantaChatId = null;
-  state.activeInboxChatId = null;
-  state.lastSantaMsgs = null;
-  state.lastInboxMsgs = null;
-}
+async function initApp() {
+  cleanupListeners();
 
-function navigateTo(url) {
-  window.history.pushState({}, "", url);
-  bootFromUrl();
-}
-
-window.addEventListener("popstate", () => {
-  bootFromUrl();
-});
-
-document.getElementById("brand-home").addEventListener("click", (e) => {
-  e.preventDefault();
-  navigateTo(baseAppUrl());
-});
-
-/* ---------------- Wishlist Chips Helper ---------------- */
-
-function bindWishlistChips(containerEl, textareaEl) {
-  containerEl.querySelectorAll("[data-chip]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const value = btn.getAttribute("data-chip");
-      const current = textareaEl.value.trim();
-      const lines = current ? current.split("\n").map((l) => l.trim()) : [];
-      if (!lines.some((l) => l.toLowerCase() === value.toLowerCase())) {
-        textareaEl.value = current ? `${current}\n• ${value}` : `• ${value}`;
-      }
-      textareaEl.focus();
-    });
-  });
-}
-
-function renderWishlistFieldsHtml(prefix, initial = {}) {
-  const chipsHtml = WISHLIST_CHIPS.map(
-    (c) => `<button type="button" class="chip-btn" data-chip="${escapeHtml(c)}">+ ${escapeHtml(c)}</button>`
-  ).join("");
-
-  return `
-    <div class="form-group">
-      <label for="${prefix}-wish">🎁 Что хочу получить</label>
-      <textarea id="${prefix}-wish" placeholder="Например: тёплый плед, книга Стивена Кинга, сертификат в Золотое Яблоко, вкусный зерновой кофе...">${escapeHtml(
-        initial.wishlist || ""
-      )}</textarea>
-      <div class="chips-row" id="${prefix}-chips">${chipsHtml}</div>
-      <span class="field-hint">Можно нажимать на подсказки выше или написать своими словами (даже со ссылками).</span>
-    </div>
-    <div class="form-grid">
-      <div class="form-group">
-        <label for="${prefix}-anti">🚫 Чего точно НЕ дарить <span class="optional-tag">(по желанию)</span></label>
-        <textarea id="${prefix}-anti" placeholder="Аллергия на орехи, статуэтки, сладкое...">${escapeHtml(
-          initial.antiWishlist || ""
-        )}</textarea>
-      </div>
-      <div class="form-group">
-        <label for="${prefix}-notes">📏 Полезные детали <span class="optional-tag">(по желанию)</span></label>
-        <textarea id="${prefix}-notes" placeholder="Размер одежды M, обуви 39, люблю чёрный и зелёный цвета...">${escapeHtml(
-          initial.notes || ""
-        )}</textarea>
-      </div>
-    </div>
-  `;
-}
-
-/* ---------------- HOME VIEW ---------------- */
-
-function renderHomeView() {
-  cleanupRoomListeners();
-  state.roomId = null;
-  state.room = null;
-  state.participants = [];
-  topbarActionsEl.innerHTML = "";
-
-  const recentRooms = getRecentRooms();
-
-  const recentHtml = recentRooms.length
-    ? `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Мои игры на этом устройстве</h2>
-            <p class="card-subtitle">Ссылки сохраняются автоматически — пароль и PIN не нужны</p>
-          </div>
-        </div>
-        <div class="recent-list">
-          ${recentRooms
-            .map(
-              (r) => `
-              <div class="recent-card">
-                <div>
-                  <strong>${escapeHtml(r.title || `Комната ${r.roomId}`)}</strong>
-                  <div class="participant-sub">
-                    Код: <code>${escapeHtml(r.roomId)}</code>
-                    ${r.participantName ? ` • Вы: ${escapeHtml(r.participantName)}` : ""}
-                    ${r.adminToken ? " • Организатор" : ""}
-                  </div>
-                </div>
-                <div class="btn-row" style="margin-top:0">
-                  ${
-                    r.pToken
-                      ? `<button type="button" class="btn btn-soft btn-sm" data-open-room="${escapeHtml(
-                          r.roomId
-                        )}" data-open-mode="participant">🎅 Моя игра</button>`
-                      : ""
-                  }
-                  ${
-                    r.adminToken
-                      ? `<button type="button" class="btn btn-secondary btn-sm" data-open-room="${escapeHtml(
-                          r.roomId
-                        )}" data-open-mode="admin">⚙️ Управление</button>`
-                      : ""
-                  }
-                  ${
-                    !r.pToken && !r.adminToken
-                      ? `<button type="button" class="btn btn-soft btn-sm" data-open-room="${escapeHtml(
-                          r.roomId
-                        )}">Открыть</button>`
-                      : ""
-                  }
-                </div>
-              </div>
-            `
-            )
-            .join("")}
-        </div>
-      </div>
-    `
-    : "";
-
-  appEl.innerHTML = `
-    <section class="hero">
-      <div class="hero-badge">🎄 Без регистрации и без PIN-кодов</div>
-      <h1>Тайный Санта с вишлистами для своей компании</h1>
-      <p>Создай комнату, скинь друзьям одну ссылку — каждый напишет свои пожелания, а потом ты одной кнопкой распределишь всех тайно.</p>
-    </section>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">✨ Создать новую игру</h2>
-            <p class="card-subtitle">Для организатора. Получишь ссылку для друзей и кнопку запуска жеребьёвки.</p>
-          </div>
-        </div>
-
-        <form id="create-room-form">
-          <div class="form-group">
-            <label for="room-title">Название игры</label>
-            <input type="text" id="room-title" required maxlength="80" placeholder="Например: Тайный Санта 2026 • Красотки" />
-          </div>
-
-          <div class="form-grid">
-            <div class="form-group">
-              <label for="room-budget">Бюджет подарка <span class="optional-tag">(необязательно)</span></label>
-              <input type="text" id="room-budget" maxlength="60" placeholder="Например: до 2000 ₽ / 10 000 ₸" />
-            </div>
-            <div class="form-group">
-              <label for="room-date">Дата обмена <span class="optional-tag">(необязательно)</span></label>
-              <input type="date" id="room-date" />
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label for="room-desc">Комментарий или правила <span class="optional-tag">(необязательно)</span></label>
-            <textarea id="room-desc" style="min-height:70px" placeholder="Где и когда дарим подарки, общие пожелания..."></textarea>
-          </div>
-
-          <label class="checkbox-row">
-            <input type="checkbox" id="org-participates" checked />
-            <span>Я тоже участвую в обмене (сразу заполню свой вишлист)</span>
-          </label>
-
-          <div id="org-wishlist-wrap">
-            <div class="form-group">
-              <label for="org-name">Твоё имя</label>
-              <input type="text" id="org-name" maxlength="50" placeholder="Как тебя знают друзья" />
-            </div>
-            ${renderWishlistFieldsHtml("org")}
-          </div>
-
-          <button type="submit" class="btn btn-festive btn-block" id="create-room-btn">
-            🎄 Создать комнату и получить ссылки
-          </button>
-        </form>
-      </div>
-
-      <div class="stack">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">🔗 Войти по коду или ссылке</h2>
-              <p class="card-subtitle">Если друг прислал код комнаты, вставь его сюда.</p>
-            </div>
-          </div>
-          <form id="join-code-form">
-            <div class="form-group">
-              <label for="join-code-input">Код комнаты или ссылка</label>
-              <input type="text" id="join-code-input" required placeholder="Например: AB34-CD56" />
-            </div>
-            <button type="submit" class="btn btn-primary btn-block">Перейти в комнату</button>
-          </form>
-        </div>
-
-        ${recentHtml}
-      </div>
-    </div>
-
-    <div class="how-steps">
-      <div class="how-step">
-        <div class="how-num">1</div>
-        <strong>Сбор вишлистов</strong>
-        <p class="card-subtitle" style="margin-top:6px">Друзья переходят по общей ссылке, пишут имя и вишлист — браузер запоминает их без всяких PIN-кодов.</p>
-      </div>
-      <div class="how-step">
-        <div class="how-num">2</div>
-        <strong>Тайная жеребьёвка</strong>
-        <p class="card-subtitle" style="margin-top:6px">Когда все в сборе, ты задаёшь исключения (если нужно) и жмёшь «Распределить». Пары скрыты даже от организатора.</p>
-      </div>
-      <div class="how-step">
-        <div class="how-num">3</div>
-        <strong>Подарки и чат</strong>
-        <p class="card-subtitle" style="margin-top:6px">Каждый видит только своего получателя и его актуальный вишлист, плюс может анонимно задать ему вопрос.</p>
-      </div>
-    </div>
-  `;
-
-  const orgParticipatesCheckbox = document.getElementById("org-participates");
-  const orgWishlistWrap = document.getElementById("org-wishlist-wrap");
-  const orgNameInput = document.getElementById("org-name");
-  orgNameInput.required = orgParticipatesCheckbox.checked;
-
-  orgParticipatesCheckbox.addEventListener("change", () => {
-    const checked = orgParticipatesCheckbox.checked;
-    orgWishlistWrap.style.display = checked ? "block" : "none";
-    orgNameInput.required = checked;
-  });
-
-  bindWishlistChips(
-    document.getElementById("org-chips"),
-    document.getElementById("org-wish")
-  );
-
-  document.getElementById("join-code-form").addEventListener("submit", (e) => {
+  document.getElementById("brand-home").addEventListener("click", (e) => {
     e.preventDefault();
-    const raw = document.getElementById("join-code-input").value;
-    const code = extractRoomCode(raw);
-    if (!code) return;
-    if (raw.includes("?room=")) {
-      try {
-        const parsed = new URL(raw.trim());
-        const target = new URL(baseAppUrl());
-        for (const [k, v] of parsed.searchParams.entries()) {
-          target.searchParams.set(k, v);
-        }
-        navigateTo(target.toString());
-        return;
-      } catch {
-        // fallback below
-      }
-    }
-    navigateTo(buildInviteUrl(code));
+    state.screen = "welcome";
+    renderCurrentScreen();
   });
 
-  document.querySelectorAll("[data-open-room]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const rId = btn.getAttribute("data-open-room");
-      const mode = btn.getAttribute("data-open-mode");
-      const sess = getSavedRoomSession(rId);
-      if (mode === "admin" && sess?.adminToken) {
-        navigateTo(buildAdminUrl(rId, sess.adminToken));
-      } else if (sess?.pToken) {
-        navigateTo(buildParticipantUrl(rId, sess.pToken));
-      } else {
-        navigateTo(buildInviteUrl(rId));
-      }
-    });
-  });
-
-  document.getElementById("create-room-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const submitBtn = document.getElementById("create-room-btn");
-    const title = document.getElementById("room-title").value.trim();
-    const budget = document.getElementById("room-budget").value.trim();
-    const exchangeDate = document.getElementById("room-date").value;
-    const description = document.getElementById("room-desc").value.trim();
-    const participates = orgParticipatesCheckbox.checked;
-    const orgName = orgNameInput.value.trim();
-    const orgWish = document.getElementById("org-wish").value.trim();
-    const orgAnti = document.getElementById("org-anti").value.trim();
-    const orgNotes = document.getElementById("org-notes").value.trim();
-
-    if (!title) {
-      showToast("Введи название игры", true);
-      return;
-    }
-    if (participates && !orgName) {
-      showToast("Введи своё имя для участия", true);
-      return;
-    }
-
-    submitBtn.disabled = true;
-    submitBtn.textContent = "Создаём комнату...";
-
-    try {
-      const roomId = randomRoomCode();
-      const adminToken = randomToken(24);
-      const adminTokenHash = await sha256Hex(`admin:${adminToken}`);
-      const keyPair = await generateRoomKeyPair();
-
-      const batch = writeBatch(db);
-      const roomRef = doc(db, "rooms", roomId);
-      batch.set(roomRef, {
-        title,
-        budget,
-        exchangeDate,
-        description,
-        status: "open",
-        exclusions: [],
-        adminTokenHash,
-        publicKeyJwk: keyPair ? keyPair.publicKeyJwk : null,
-        drawNonce: null,
-        createdAt: serverTimestamp()
-      });
-
-      const vaultRef = doc(db, "rooms", roomId, "adminVault", adminToken);
-      batch.set(vaultRef, {
-        privateKeyJwk: keyPair ? keyPair.privateKeyJwk : null,
-        createdAt: serverTimestamp()
-      });
-
-      let pToken = null;
-      let participantId = null;
-
-      if (participates) {
-        pToken = randomToken(24);
-        participantId = await participantIdFromToken(pToken);
-        const encryptedToken = await encryptTokenForAdmin(
-          keyPair ? keyPair.publicKeyJwk : null,
-          pToken
-        );
-        const pRef = doc(db, "rooms", roomId, "participants", participantId);
-        batch.set(pRef, {
-          name: orgName,
-          wishlist: orgWish,
-          antiWishlist: orgAnti,
-          notes: orgNotes,
-          encryptedToken,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-      }
-
-      await batch.commit();
-
-      saveRoomSession(roomId, {
-        title,
-        adminToken,
-        pToken,
-        participantName: participates ? orgName : null
-      });
-
-      showToast("Комната создана! Скопируй ссылку-приглашение для друзей.");
-      navigateTo(buildAdminUrl(roomId, adminToken));
-    } catch (err) {
-      console.error(err);
-      showToast(formatError(err), true);
-      submitBtn.disabled = false;
-      submitBtn.textContent = "🎄 Создать комнату и получить ссылки";
-    }
-  });
-}
-
-/* ---------------- ROOM LOADING & SHELL ---------------- */
-
-async function loadRoomView(roomId, urlPToken, urlAdminToken) {
-  cleanupRoomListeners();
-
-  appEl.innerHTML = `
-    <div class="loading-state">
-      <div class="spinner"></div>
-      <p>Открываем комнату <strong>${escapeHtml(roomId)}</strong>...</p>
-    </div>
-  `;
-
-  const saved = getSavedRoomSession(roomId);
-
-  let pToken = urlPToken || saved?.pToken || null;
-  let adminToken = urlAdminToken || saved?.adminToken || null;
-
-  state.roomId = roomId;
-  state.pToken = pToken;
-  state.participantId = pToken ? await participantIdFromToken(pToken) : null;
-  state.adminToken = adminToken;
-  state.adminPrivateKeyJwk = null;
-  state.assignment = null;
-  state.inbox = null;
-  state.revealOpen = false;
-  state.editingMyWishlist = false;
-  state.viewMode = urlAdminToken && !urlPToken ? "admin" : "participant";
-
-  try {
-    const roomSnap = await getDoc(doc(db, "rooms", roomId));
-    if (!roomSnap.exists()) {
-      renderNotFoundRoom(roomId);
-      return;
-    }
-
-    state.room = { id: roomSnap.id, ...roomSnap.data() };
-
-    if (adminToken) {
-      const expectedHash = await sha256Hex(`admin:${adminToken}`);
-      if (expectedHash !== state.room.adminTokenHash) {
-        adminToken = null;
-        state.adminToken = null;
-        state.viewMode = "participant";
-        showToast("Код организатора не подошёл.", true);
-      } else {
-        const vaultSnap = await getDoc(doc(db, "rooms", roomId, "adminVault", adminToken));
-        if (vaultSnap.exists()) {
-          state.adminPrivateKeyJwk = vaultSnap.data().privateKeyJwk || null;
-        }
-      }
-    }
-
-    saveRoomSession(roomId, {
-      title: state.room.title,
-      pToken: state.pToken,
-      adminToken: state.adminToken
-    });
-
-    // Clean sensitive tokens from address bar? Wait: keeping URL bookmarkable OR keeping ?room=ROOM_ID?
-    // If user reloads or bookmarks ?room=ID&p=... or ?room=ID&admin=..., keeping it in URL lets them bookmark it directly,
-    // AND localStorage already remembers it on ?room=ID too! So keeping the URL untouched is safe and bookmark-friendly.
-
-    renderRoomShell();
-    subscribeRoomData();
-  } catch (err) {
-    console.error(err);
-    appEl.innerHTML = `
-      <div class="card">
-        <h2>Не удалось открыть комнату</h2>
-        <p>${escapeHtml(formatError(err))}</p>
-        <button type="button" class="btn btn-primary" id="back-home-err">На главную</button>
-      </div>
-    `;
-    document.getElementById("back-home-err").addEventListener("click", () => navigateTo(baseAppUrl()));
+  const params = new URLSearchParams(window.location.search);
+  const urlAdmin = params.get("admin");
+  if (urlAdmin) {
+    setSavedAdminSecret(urlAdmin);
   }
-}
 
-function renderNotFoundRoom(roomId) {
-  topbarActionsEl.innerHTML = "";
-  appEl.innerHTML = `
-    <div class="card" style="max-width:560px;margin:24px auto;text-align:center">
-      <h2>Комната не найдена</h2>
-      <p class="card-subtitle">Игры с кодом <strong>${escapeHtml(roomId)}</strong> не существует (или ссылка скопирована не полностью).</p>
-      <div class="btn-row" style="justify-content:center;margin-top:18px">
-        <button type="button" class="btn btn-primary" id="nf-home-btn">Создать новую игру</button>
-      </div>
-    </div>
-  `;
-  document.getElementById("nf-home-btn").addEventListener("click", () => navigateTo(baseAppUrl()));
-}
-
-function subscribeRoomData() {
-  const roomId = state.roomId;
-
-  // 1. Room live listener
   const unsubRoom = onSnapshot(
-    doc(db, "rooms", roomId),
-    (snap) => {
-      if (!snap.exists()) return;
-      const prevStatus = state.room?.status;
-      const prevNonce = state.room?.drawNonce;
-      state.room = { id: snap.id, ...snap.data() };
-      saveRoomSession(roomId, { title: state.room.title });
-      renderRoomBanner();
-      renderTopbarActions();
+    doc(db, "rooms", GAME_DOC_ID),
+    async (snap) => {
+      state.room = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      brandTitleEl.textContent = state.room?.title || "Тайный Санта";
 
-      if (prevStatus !== state.room.status || prevNonce !== state.room.drawNonce) {
-        if (state.room.status === "drawn" && state.pToken) {
-          subscribeSecretResult();
-        } else {
-          state.assignment = null;
-          state.inbox = null;
-          state.revealOpen = false;
-          state.myGiftStatus = "looking";
-          state.recipientGiftStatus = "looking";
-          cleanupSecretResultListeners();
+      if (state.room?.adminHash) {
+        const savedSecret = getSavedAdminSecret();
+        if (savedSecret) {
+          const h = await sha256Hex(`admin:${savedSecret}`);
+          state.adminAuthorized = h === state.room.adminHash;
         }
       }
 
-      if (state.viewMode === "admin") {
-        renderAdminDrawCard();
-        renderAdminExclusions();
-      } else {
-        renderParticipantWorkspace();
+      if (urlAdmin && state.screen === "welcome") {
+        state.screen = "admin";
       }
+
+      if (state.screen === "admin" && isEditingAdminForm()) {
+        return;
+      }
+
+      renderCurrentScreen();
     },
     (err) => {
-      console.error("Room snapshot error:", err);
-      showToast(formatError(err), true);
+      console.error(err);
+      appEl.innerHTML = `
+        <div class="card">
+          <h2>Не удалось загрузить игру</h2>
+          <p>${escapeHtml(formatError(err))}</p>
+          <button type="button" class="btn btn-primary" onclick="location.reload()">Попробовать снова</button>
+        </div>
+      `;
     }
   );
   state.unsubscribes.push(unsubRoom);
 
-  // 2. Participants live listener
-  const pQuery = query(collection(db, "rooms", roomId, "participants"), orderBy("joinedAt", "asc"));
+  const pQuery = query(
+    collection(db, "rooms", GAME_DOC_ID, "participants"),
+    orderBy("order", "asc")
+  );
   const unsubParticipants = onSnapshot(
     pQuery,
     (snap) => {
       state.participants = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-
-      if (state.participantId) {
-        const me = state.participants.find((p) => p.id === state.participantId);
-        if (me) {
-          saveRoomSession(roomId, { participantName: me.name });
-        }
-      }
-
-      renderRoster();
-
-      if (state.viewMode === "admin") {
-        renderAdminParticipants();
-        renderAdminExclusions();
-        renderAdminDrawCard();
-      } else {
-        // Update recipient wishlist live if already revealed, without wiping chat input!
-        updateRecipientWishlistLive();
-        // If user hasn't joined yet or just joined, ensure workspace matches
-        const hasMyCard = Boolean(document.getElementById("my-profile-section"));
-        const me = getMe();
-        if ((me && !hasMyCard) || (!me && hasMyCard)) {
-          renderParticipantWorkspace();
-        } else if (me && !state.editingMyWishlist) {
-          renderMyProfileSection();
-        }
+      if (state.screen === "pick" || (state.screen === "admin" && !isEditingAdminForm())) {
+        renderCurrentScreen();
       }
     },
     (err) => {
-      console.error("Participants snapshot error:", err);
-      showToast(formatError(err), true);
+      console.error(err);
     }
   );
   state.unsubscribes.push(unsubParticipants);
-
-  if (state.room?.status === "drawn" && state.pToken) {
-    subscribeSecretResult();
-  }
 }
 
-function subscribeSecretResult() {
-  if (!state.pToken || !state.roomId) return;
-  cleanupSecretResultListeners();
-  const roomId = state.roomId;
-  const pToken = state.pToken;
+/* ---------------- Screen Router ---------------- */
 
-  // Assignment (who I give a gift to)
-  const unsubAssign = onSnapshot(
-    doc(db, "rooms", roomId, "assignments", pToken),
-    (snap) => {
-      state.assignment = snap.exists() ? snap.data() : null;
-      if (state.viewMode === "participant") {
-        renderDrawResultSection();
-      }
-      if (state.assignment?.chatId) {
-        subscribeSantaChat(state.assignment.chatId);
-      }
-    },
-    (err) => {
-      console.error("Assignment listener error:", err);
-    }
-  );
-  state.secretResultUnsubs.push(unsubAssign);
+function renderCurrentScreen() {
+  if (state.screen === "spinning") return; // do not interrupt roulette animation
 
-  // Inbox (messages from my own Secret Santa)
-  const unsubInbox = onSnapshot(
-    doc(db, "rooms", roomId, "inboxes", pToken),
-    (snap) => {
-      state.inbox = snap.exists() ? snap.data() : null;
-      if (state.viewMode === "participant" && !state.editingMyWishlist) {
-        renderMyProfileSection();
-      }
-      if (state.inbox?.chatId) {
-        subscribeInboxChat(state.inbox.chatId, true);
-      }
-    },
-    (err) => {
-      console.error("Inbox listener error:", err);
-    }
-  );
-  state.secretResultUnsubs.push(unsubInbox);
-}
-
-function getMe() {
-  if (!state.participantId) return null;
-  return state.participants.find((p) => p.id === state.participantId) || null;
-}
-
-/* ---------------- ROOM SHELL & NAVIGATION ---------------- */
-
-function renderTopbarActions() {
-  if (!state.room) {
-    topbarActionsEl.innerHTML = "";
+  if (state.screen === "admin") {
+    renderAdminScreen();
     return;
   }
 
-  const switchHtml = state.adminToken
-    ? `
-      <div class="view-switch">
-        <button type="button" class="view-switch-btn ${
-          state.viewMode === "participant" ? "active" : ""
-        }" id="nav-to-participant">🎅 Моя игра</button>
-        <button type="button" class="view-switch-btn ${
-          state.viewMode === "admin" ? "active" : ""
-        }" id="nav-to-admin">⚙️ Организатор</button>
-      </div>
-    `
-    : `<span class="pill pill-green">Код: ${escapeHtml(state.roomId)}</span>`;
-
-  topbarActionsEl.innerHTML = switchHtml;
-
-  if (state.adminToken) {
-    document.getElementById("nav-to-participant").addEventListener("click", () => {
-      if (state.viewMode === "participant") return;
-      state.viewMode = "participant";
-      renderTopbarActions();
-      renderRoomShell();
-      if (state.room?.status === "drawn" && state.pToken) {
-        subscribeSecretResult();
-      }
-    });
-    document.getElementById("nav-to-admin").addEventListener("click", () => {
-      if (state.viewMode === "admin") return;
-      state.viewMode = "admin";
-      renderTopbarActions();
-      renderRoomShell();
-    });
+  if (!state.room || state.participants.length === 0) {
+    renderNotConfiguredScreen();
+    return;
   }
+
+  if (state.screen === "welcome") {
+    renderWelcomeScreen();
+    return;
+  }
+
+  if (state.screen === "pick") {
+    renderPickScreen();
+    return;
+  }
+
+  if (state.screen === "confirm" && state.pendingPick) {
+    renderConfirmScreen();
+    return;
+  }
+
+  if (state.screen === "result") {
+    renderResultScreen();
+    return;
+  }
+
+  renderWelcomeScreen();
 }
 
-function renderRoomShell() {
-  renderTopbarActions();
+/* ---------------- Not Configured Screen ---------------- */
 
-  if (state.viewMode === "admin" && state.adminToken) {
-    appEl.innerHTML = `
-      <div id="room-banner-wrap"></div>
-      <div class="stack" id="admin-root">
-        <div class="card" id="admin-share-card"></div>
-        <div class="card" id="admin-draw-card"></div>
-        <div class="card" id="admin-participants-card"></div>
-        <div class="card" id="admin-exclusions-card"></div>
-        <div class="card" id="admin-settings-card"></div>
+function renderNotConfiguredScreen() {
+  appEl.innerHTML = `
+    <div class="welcome-card">
+      <div class="garland" aria-hidden="true">
+        <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
+        <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
       </div>
-    `;
-    renderRoomBanner();
-    renderAdminShareCard();
-    renderAdminDrawCard();
-    renderAdminParticipants();
-    renderAdminExclusions();
-    renderAdminSettings();
-  } else {
-    appEl.innerHTML = `
-      <div id="room-banner-wrap"></div>
-      <div class="stack" id="participant-workspace"></div>
-      <div class="card" style="margin-top:20px" id="room-roster-wrap"></div>
-    `;
-    renderRoomBanner();
-    renderParticipantWorkspace();
-    renderRoster();
-  }
-}
-
-function renderRoomBanner() {
-  const wrap = document.getElementById("room-banner-wrap");
-  if (!wrap || !state.room) return;
-  const r = state.room;
-  const isDrawn = r.status === "drawn";
-
-  wrap.innerHTML = `
-    <div class="room-banner">
-      <div class="room-meta">
-        <span class="pill pill-light">${isDrawn ? "🎉 Жеребьёвка проведена" : "📝 Идёт сбор вишлистов"}</span>
-        <span class="pill pill-light">👥 Участников: ${state.participants.length}</span>
-        ${r.budget ? `<span class="pill pill-light">💰 Бюджет: ${escapeHtml(r.budget)}</span>` : ""}
-        ${r.exchangeDate ? `<span class="pill pill-light">📅 Обмен: ${escapeHtml(formatDateRu(r.exchangeDate))}</span>` : ""}
+      <div class="welcome-emoji">🎄</div>
+      <h1>Тайный Санта</h1>
+      <p class="welcome-subtitle">Игра ещё не запущена. Если ты организатор — добавь имена участников и запусти рандомайзер за 1 минуту!</p>
+      <div class="welcome-cta-wrap">
+        <button type="button" class="btn btn-festive btn-lg" id="setup-now-btn">
+          ⚙️ Настроить список участников
+        </button>
       </div>
-      <h1>${escapeHtml(r.title)}</h1>
-      ${r.description ? `<div class="room-notes">${escapeHtml(r.description)}</div>` : ""}
     </div>
   `;
+
+  document.getElementById("setup-now-btn").addEventListener("click", () => {
+    state.screen = "admin";
+    renderCurrentScreen();
+  });
 }
 
-/* ---------------- PARTICIPANT VIEW ---------------- */
+/* ---------------- Welcome Screen ---------------- */
 
-function renderParticipantWorkspace() {
-  const root = document.getElementById("participant-workspace");
-  if (!root || !state.room) return;
+function renderWelcomeScreen() {
+  const title = state.room?.title || "Тайный Санта";
+  const greeting =
+    state.room?.greeting ||
+    "Волшебство уже рядом! Заходи, нажми на своё имя и узнай, кому будешь дарить подарок.";
 
-  const me = getMe();
+  appEl.innerHTML = `
+    <div class="welcome-card">
+      <div class="garland" aria-hidden="true">
+        <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
+        <span class="bulb"></span><span class="bulb"></span><span class="bulb"></span>
+        <span class="bulb"></span>
+      </div>
+      <div class="welcome-emoji">🎅🎁</div>
+      <h1>${escapeHtml(title)}</h1>
+      <p class="welcome-subtitle">${escapeHtml(greeting)}</p>
 
-  if (!me) {
-    // Not joined yet on this device / token
-    if (state.room.status === "drawn") {
-      root.innerHTML = `
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">🎲 Жеребьёвка в этой комнате уже прошла</h2>
-              <p class="card-subtitle">Если ты уже участвовал с другого телефона, открой свою личную ссылку (её можно попросить у организатора).</p>
-            </div>
-          </div>
-          <div class="notice notice-gold">
-            Новые участники сейчас не могут добавиться сами — но организатор может при необходимости сбросить жеребьёвку и провести её заново.
-          </div>
+      <div class="welcome-cta-wrap">
+        <button type="button" class="btn btn-festive btn-lg" id="enter-with-music-btn">
+          ✨ Войти и включить музыку
+        </button>
+        <button type="button" class="link-btn" id="enter-silent-btn" style="font-size:0.9rem;color:var(--text-muted)">
+          Войти без звука
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("enter-with-music-btn").addEventListener("click", () => {
+    AudioEngine.startMusic();
+    proceedFromWelcome();
+  });
+
+  document.getElementById("enter-silent-btn").addEventListener("click", () => {
+    proceedFromWelcome();
+  });
+}
+
+async function proceedFromWelcome() {
+  const saved = getSavedClaim();
+  if (saved && saved.gameVersion === state.room?.gameVersion) {
+    const me = state.participants.find((p) => p.id === saved.participantId);
+    if (me && me.claimed) {
+      try {
+        const assignSnap = await getDoc(
+          doc(db, "rooms", GAME_DOC_ID, "assignments", me.id)
+        );
+        if (assignSnap.exists()) {
+          state.revealedTarget = {
+            myName: me.name,
+            targetName: assignSnap.data().targetName
+          };
+          state.hideTarget = false;
+          state.screen = "result";
+          renderCurrentScreen();
+          return;
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    } else if (me && !me.claimed) {
+      // Admin reset this person's claim -> clear localStorage so they can pick again
+      setSavedClaim(null);
+    }
+  } else if (saved && state.room?.gameVersion && saved.gameVersion !== state.room.gameVersion) {
+    setSavedClaim(null);
+  }
+
+  state.screen = "pick";
+  renderCurrentScreen();
+}
+
+/* ---------------- Pick Name Screen ---------------- */
+
+function renderPickScreen() {
+  const claimedCount = state.participants.filter((p) => p.claimed).length;
+  const totalCount = state.participants.length;
+
+  appEl.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Кто ты? Выбери своё имя</h2>
+          <p class="card-subtitle">Нажми именно на своё имя — после этого оно закроется от других, и повторно крутить будет нельзя.</p>
         </div>
-      `;
-      return;
+        <span class="pill pill-green">Открыли: ${claimedCount} из ${totalCount}</span>
+      </div>
+
+      <div class="names-grid">
+        ${state.participants
+          .map(
+            (p) => `
+            <button type="button" class="name-tile" data-pick-id="${escapeHtml(p.id)}" ${
+              p.claimed ? "disabled" : ""
+            }>
+              <div class="avatar">${escapeHtml(getInitials(p.name))}</div>
+              <div>
+                <div class="name-tile-title">${escapeHtml(p.name)}</div>
+                <div class="name-tile-sub">${p.claimed ? "✓ Уже открыл(а)" : "Нажми, чтобы крутить"}</div>
+              </div>
+            </button>
+          `
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+
+  appEl.querySelectorAll("[data-pick-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.getAttribute("data-pick-id");
+      const person = state.participants.find((p) => p.id === id);
+      if (!person || person.claimed) return;
+      state.pendingPick = person;
+      state.screen = "confirm";
+      renderCurrentScreen();
+    });
+  });
+}
+
+/* ---------------- Confirm & Roulette Spin Screen ---------------- */
+
+function renderConfirmScreen() {
+  const person = state.pendingPick;
+  if (!person) {
+    state.screen = "pick";
+    renderCurrentScreen();
+    return;
+  }
+
+  appEl.innerHTML = `
+    <div class="card roulette-card">
+      <div style="font-size:2.6rem;margin-bottom:8px">🎁</div>
+      <h2>Ты — ${escapeHtml(person.name)}?</h2>
+      <p class="card-subtitle" style="max-width:440px;margin:0 auto 22px">
+        Убедись, что выбрал(а) своё имя. Сейчас запустится рандомайзер, и система закрепит за тобой одного уникального получателя.
+      </p>
+      <div class="btn-row">
+        <button type="button" class="btn btn-festive btn-lg" id="spin-btn">
+          🎲 Да, это я — крутить!
+        </button>
+        <button type="button" class="btn btn-secondary" id="back-to-pick-btn">
+          ← Выбрать другое имя
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("back-to-pick-btn").addEventListener("click", () => {
+    state.pendingPick = null;
+    state.screen = "pick";
+    renderCurrentScreen();
+  });
+
+  document.getElementById("spin-btn").addEventListener("click", () => {
+    startSpinForPerson(person);
+  });
+}
+
+async function startSpinForPerson(person) {
+  const spinBtn = document.getElementById("spin-btn");
+  if (spinBtn) {
+    spinBtn.disabled = true;
+    spinBtn.textContent = "Проверяем...";
+  }
+
+  try {
+    // Atomic claim in Firestore so two people can never claim the same name
+    await runTransaction(db, async (tx) => {
+      const pRef = doc(db, "rooms", GAME_DOC_ID, "participants", person.id);
+      const snap = await tx.get(pRef);
+      if (!snap.exists()) throw new Error("Участник не найден.");
+      if (snap.data().claimed) {
+        throw new Error("Это имя только что уже открыли! Вернись и выбери своё.");
+      }
+      tx.update(pRef, {
+        claimed: true,
+        claimedAt: serverTimestamp()
+      });
+    });
+
+    const assignSnap = await getDoc(
+      doc(db, "rooms", GAME_DOC_ID, "assignments", person.id)
+    );
+    if (!assignSnap.exists()) {
+      throw new Error("Пара не найдена. Попроси организатора перемешать участников заново.");
     }
 
-    root.innerHTML = `
+    const targetName = assignSnap.data().targetName;
+
+    setSavedClaim({
+      participantId: person.id,
+      participantName: person.name,
+      gameVersion: state.room.gameVersion
+    });
+
+    state.screen = "spinning";
+    await runRouletteAnimation(person.name, targetName);
+
+    state.revealedTarget = {
+      myName: person.name,
+      targetName
+    };
+    state.hideTarget = false;
+    state.pendingPick = null;
+    state.screen = "result";
+    renderResultScreen(true);
+  } catch (err) {
+    console.error(err);
+    showToast(formatError(err), true);
+    state.pendingPick = null;
+    state.screen = "pick";
+    renderCurrentScreen();
+  }
+}
+
+function runRouletteAnimation(myName, finalTargetName) {
+  const pool = state.participants
+    .map((p) => p.name)
+    .filter((n) => n !== myName);
+  const candidates = pool.length ? pool : [finalTargetName];
+
+  appEl.innerHTML = `
+    <div class="card roulette-card">
+      <h2 style="margin-bottom:6px">🎅 Ищем, кому ты даришь подарок...</h2>
+      <p class="card-subtitle">${escapeHtml(myName)}, немного магии!</p>
+      <div class="roulette-window">
+        <div class="roulette-label">Рандомайзер</div>
+        <div class="roulette-name" id="roulette-name-slot">✨</div>
+      </div>
+    </div>
+  `;
+
+  const slotEl = document.getElementById("roulette-name-slot");
+
+  return new Promise((resolve) => {
+    const delays = [
+      60, 65, 70, 75, 85, 95, 110, 125, 145, 170, 200, 240, 290, 350, 430
+    ];
+    let step = 0;
+
+    function tick() {
+      if (step < delays.length) {
+        const randomName = candidates[Math.floor(Math.random() * candidates.length)];
+        slotEl.textContent = randomName;
+        AudioEngine.playTick();
+        const wait = delays[step++];
+        setTimeout(tick, wait);
+      } else {
+        slotEl.textContent = finalTargetName;
+        slotEl.classList.add("pop");
+        AudioEngine.playRevealFanfare();
+        launchConfetti();
+        setTimeout(resolve, 900);
+      }
+    }
+
+    tick();
+  });
+}
+
+/* ---------------- Final Result Screen ---------------- */
+
+function renderResultScreen(justRevealed = false) {
+  const data = state.revealedTarget;
+  if (!data) {
+    state.screen = "pick";
+    renderCurrentScreen();
+    return;
+  }
+
+  appEl.innerHTML = `
+    <div class="card roulette-card">
+      <div class="pill pill-red" style="margin-bottom:10px">🎅 Тайная миссия для ${escapeHtml(
+        data.myName
+      )}</div>
+      <h2>Твой получатель подарка:</h2>
+
+      <div class="roulette-window">
+        <div class="roulette-label">Ты даришь подарок</div>
+        ${
+          state.hideTarget
+            ? `<div class="roulette-name hidden-mask">🙈 Имя скрыто</div>`
+            : `<div class="roulette-name ${justRevealed ? "pop" : ""}">${escapeHtml(
+                data.targetName
+              )}</div>`
+        }
+      </div>
+
+      <p class="card-subtitle" style="max-width:440px;margin:0 auto 20px">
+        Никому не говори, кто тебе выпал! Сайт запомнил этот результат в твоём браузере — при обновлении он останется тем же.
+      </p>
+
+      <div class="btn-row">
+        <button type="button" class="btn btn-secondary" id="toggle-hide-target-btn">
+          ${state.hideTarget ? "👁️ Показать имя" : "🙈 Скрыть имя с экрана"}
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("toggle-hide-target-btn").addEventListener("click", () => {
+    state.hideTarget = !state.hideTarget;
+    renderResultScreen(false);
+  });
+}
+
+/* ---------------- ADMIN SCREEN ---------------- */
+
+openAdminBtn.addEventListener("click", () => {
+  state.screen = state.screen === "admin" ? "welcome" : "admin";
+  renderCurrentScreen();
+});
+
+function renderAdminScreen() {
+  const isFirstSetup = !state.room;
+
+  if (!isFirstSetup && !state.adminAuthorized) {
+    appEl.innerHTML = `
+      <div class="card" style="max-width:480px;margin:0 auto">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">🔐 Вход для организатора</h2>
+            <p class="card-subtitle">Введи секретное слово, которое ты задал при запуске игры.</p>
+          </div>
+        </div>
+        <form id="admin-login-form">
+          <div class="form-group">
+            <label for="admin-pass-input">Секретное слово</label>
+            <input type="password" id="admin-pass-input" required placeholder="Введи секретное слово..." />
+          </div>
+          <div class="btn-row" style="justify-content:flex-start">
+            <button type="submit" class="btn btn-primary">Войти</button>
+            <button type="button" class="btn btn-secondary" id="admin-back-btn">Назад</button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    document.getElementById("admin-back-btn").addEventListener("click", () => {
+      state.screen = "welcome";
+      renderCurrentScreen();
+    });
+
+    document.getElementById("admin-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const secret = document.getElementById("admin-pass-input").value.trim();
+      if (!secret) return;
+      const hash = await sha256Hex(`admin:${secret}`);
+      if (hash === state.room.adminHash) {
+        setSavedAdminSecret(secret);
+        state.adminAuthorized = true;
+        renderAdminScreen();
+      } else {
+        showToast("Неверное секретное слово", true);
+      }
+    });
+    return;
+  }
+
+  const currentNamesText = state.participants.map((p) => p.name).join("\n");
+  const exclusions = state.room?.exclusions || [];
+  const noMutualChecked = state.room ? Boolean(state.room.noMutual) : true;
+  const shareUrl = baseUrl();
+
+  const namesListForSelect = state.participants.map((p) => p.name);
+
+  appEl.innerHTML = `
+    <div class="stack">
       <div class="card">
         <div class="card-header">
           <div>
-            <h2 class="card-title">🎁 Присоединиться и заполнить вишлист</h2>
-            <p class="card-subtitle">Никакого пароля и PIN-кода не нужно — сайт запомнит тебя в этом браузере и выдаст личную ссылку.</p>
+            <h2 class="card-title">⚙️ Настройка игры и участников</h2>
+            <p class="card-subtitle">Никаких комнат — просто впиши имена друзей в столбик и нажми «Запустить».</p>
           </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="admin-to-game-btn">← К игре</button>
         </div>
-        <form id="join-room-form">
-          <div class="form-group">
-            <label for="join-name">Твоё имя</label>
-            <input type="text" id="join-name" required maxlength="50" placeholder="Например: Алина К." />
-            <span class="field-hint">Напиши так, чтобы друзья точно поняли, кто ты.</span>
+
+        <form id="admin-setup-form">
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="adm-title">Название игры</label>
+              <input type="text" id="adm-title" required maxlength="80" value="${escapeHtml(
+                state.room?.title || "Тайный Санта"
+              )}" />
+            </div>
+            ${
+              isFirstSetup
+                ? `
+              <div class="form-group">
+                <label for="adm-secret">Секретное слово админа (чтобы заходить только тебе)</label>
+                <input type="text" id="adm-secret" required maxlength="40" value="krasotki" />
+              </div>
+            `
+                : `
+              <div class="form-group">
+                <label>Ссылка для всех друзей</label>
+                <div class="copy-box">
+                  <input type="text" readonly value="${escapeHtml(shareUrl)}" />
+                  <button type="button" class="btn btn-primary btn-sm" id="copy-share-url-btn">Копировать</button>
+                </div>
+              </div>
+            `
+            }
           </div>
-          ${renderWishlistFieldsHtml("join")}
-          <button type="submit" class="btn btn-festive btn-block" id="join-submit-btn">
-            ✨ Участвовать и сохранить вишлист
+
+          <div class="form-group">
+            <label for="adm-greeting">Текст на экране приветствия</label>
+            <input type="text" id="adm-greeting" maxlength="200" value="${escapeHtml(
+              state.room?.greeting ||
+                "Волшебство уже рядом! Заходи, нажимай на своё имя и узнай, кому будешь дарить подарок."
+            )}" />
+          </div>
+
+          <div class="form-group">
+            <label for="adm-names">Список участников (каждое имя с новой строки)</label>
+            <textarea id="adm-names" required placeholder="Аня&#10;Даша&#10;Катя&#10;Лиза&#10;Саша">${escapeHtml(
+              currentNamesText
+            )}</textarea>
+            <span class="field-hint">Минимум 3 имени для хорошей игры. Повторяющиеся имена переименуй (например: «Аня К.» и «Аня М.»).</span>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="adm-no-mutual" ${noMutualChecked ? "checked" : ""} />
+            <span>Запретить взаимные пары (чтобы двое не дарили друг другу)</span>
+          </label>
+
+          <div class="notice notice-green" style="margin-bottom:14px">
+            <strong>Как работает защита от совпадений:</strong> при нажатии кнопки ниже система один раз математически распределяет всех «1 к 1» — у каждого будет ровно один уникальный человек, и два разных друга никогда не получат одного и того же получателя.
+          </div>
+
+          <button type="submit" class="btn btn-festive btn-block" id="adm-save-shuffle-btn">
+            🎲 ${isFirstSetup ? "Перемешать и запустить игру!" : "Сохранить список и перемешать всех заново"}
           </button>
         </form>
       </div>
-    `;
-
-    bindWishlistChips(
-      document.getElementById("join-chips"),
-      document.getElementById("join-wish")
-    );
-
-    document.getElementById("join-room-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("join-submit-btn");
-      const name = document.getElementById("join-name").value.trim();
-      const wishlist = document.getElementById("join-wish").value.trim();
-      const antiWishlist = document.getElementById("join-anti").value.trim();
-      const notes = document.getElementById("join-notes").value.trim();
-
-      if (!name) {
-        showToast("Введи своё имя", true);
-        return;
-      }
-
-      const duplicate = state.participants.some(
-        (p) => p.name.trim().toLowerCase() === name.toLowerCase()
-      );
-      if (duplicate) {
-        const ok = confirm(
-          `Участник с именем «${name}» уже есть в списке. Если это не ты, лучше допиши фамилию или инициал. Всё равно добавить?`
-        );
-        if (!ok) return;
-      }
-
-      btn.disabled = true;
-      btn.textContent = "Сохраняем...";
-
-      try {
-        const pToken = randomToken(24);
-        const participantId = await participantIdFromToken(pToken);
-        const encryptedToken = await encryptTokenForAdmin(state.room.publicKeyJwk, pToken);
-
-        await setDoc(doc(db, "rooms", state.roomId, "participants", participantId), {
-          name,
-          wishlist,
-          antiWishlist,
-          notes,
-          encryptedToken,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-
-        state.pToken = pToken;
-        state.participantId = participantId;
-        saveRoomSession(state.roomId, {
-          title: state.room.title,
-          pToken,
-          participantName: name
-        });
-
-        showToast("Готово! Ты в списке участников.");
-        renderParticipantWorkspace();
-        renderRoster();
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-        btn.disabled = false;
-        btn.textContent = "✨ Участвовать и сохранить вишлист";
-      }
-    });
-    return;
-  }
-
-  // Joined participant view
-  root.innerHTML = `
-    <div id="draw-result-section"></div>
-    <div id="my-profile-section"></div>
-    <div id="magic-link-section"></div>
-  `;
-
-  renderDrawResultSection();
-  renderMyProfileSection();
-  renderMagicLinkSection();
-
-  if (state.room.status === "drawn" && state.assignment?.chatId) {
-    subscribeSantaChat(state.assignment.chatId);
-  }
-  if (state.room.status === "drawn" && state.inbox?.chatId) {
-    subscribeInboxChat(state.inbox.chatId);
-  }
-}
-
-function renderDrawResultSection() {
-  const wrap = document.getElementById("draw-result-section");
-  if (!wrap || !state.room) return;
-
-  if (state.room.status !== "drawn") {
-    wrap.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">⏳ Ожидаем жеребьёвку</h2>
-            <p class="card-subtitle">Все участники сейчас собираются и пишут вишлисты. Как только организатор запустит распределение, прямо здесь появится имя того, кому ты даришь подарок!</p>
-          </div>
-          <span class="pill pill-gold">Участников: ${state.participants.length}</span>
-        </div>
-        <div class="notice notice-green">
-          Можешь пока дополнить или поправить свой вишлист ниже — и смело закрывать страницу. Когда откроешь её после жеребьёвки, результат уже будет ждать здесь.
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  if (!state.assignment) {
-    wrap.innerHTML = `
-      <div class="card">
-        <div class="notice notice-gold">
-          Жеребьёвка уже прошла, но для твоей ссылки пара не найдена (возможно, ты добавился после распределения). Обратись к организатору.
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  const recipient = state.participants.find((p) => p.id === state.assignment.recipientId);
-
-  if (!state.revealOpen) {
-    wrap.innerHTML = `
-      <div class="reveal-box">
-        <div style="font-size:2.4rem;margin-bottom:8px">🎁</div>
-        <h2>Жеребьёвка состоялась!</h2>
-        <p class="card-subtitle" style="max-width:460px;margin:0 auto 18px">
-          Убедись, что никто не подглядывает в экран, и нажми кнопку, чтобы увидеть, кому ты даришь подарок и его вишлист.
-        </p>
-        <button type="button" class="btn btn-festive" id="open-reveal-btn">
-          ✨ Открыть моего получателя
-        </button>
-      </div>
-    `;
-    document.getElementById("open-reveal-btn").addEventListener("click", () => {
-      state.revealOpen = true;
-      renderDrawResultSection();
-      if (state.assignment?.chatId) {
-        subscribeSantaChat(state.assignment.chatId, true);
-      }
-    });
-    return;
-  }
-
-  const statusObj = GIFT_STATUS_LABELS[state.myGiftStatus] || GIFT_STATUS_LABELS.looking;
-
-  wrap.innerHTML = `
-    <div class="reveal-box revealed">
-      <div class="card-header" style="margin-bottom:10px">
-        <div>
-          <span class="pill pill-red">🎅 Твоя секретная миссия</span>
-          <div class="recipient-name" id="recipient-name-display">${escapeHtml(
-            recipient ? recipient.name : "Участник"
-          )}</div>
-        </div>
-        <button type="button" class="btn btn-secondary btn-sm" id="hide-reveal-btn">🙈 Скрыть с экрана</button>
-      </div>
-
-      <div id="recipient-wishlist-body"></div>
-
-      <div style="margin-top:16px">
-        <label>Твой прогресс по подарку <span class="optional-tag">(получатель увидит статус анонимно, без твоего имени)</span></label>
-        <div class="status-pills" id="gift-status-pills">
-          ${Object.entries(GIFT_STATUS_LABELS)
-            .map(
-              ([key, val]) => `
-              <button type="button" class="status-pill-btn ${
-                state.myGiftStatus === key ? "active" : ""
-              }" data-gift-status="${key}">
-                ${val.icon} ${val.santa}
-              </button>
-            `
-            )
-            .join("")}
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div>
-        <h3 style="font-size:1.12rem;margin-bottom:4px">💬 Анонимный вопрос для ${escapeHtml(
-          recipient ? recipient.name : "получателя"
-        )}</h3>
-        <p class="card-subtitle" style="margin-bottom:10px">Получатель увидит сообщение как «От моего Тайного Санты» и не узнает, кто пишет.</p>
-        <div class="chat-messages" id="chat-santa-messages">
-          <div class="chat-empty">Сообщений пока нет. Можно уточнить размер, вкус или удобный способ вручения.</div>
-        </div>
-        <form class="chat-input-row" id="chat-santa-form">
-          <input type="text" id="chat-santa-input" placeholder="Написать анонимный вопрос..." maxlength="500" required />
-          <button type="submit" class="btn btn-primary">Отправить</button>
-        </form>
-      </div>
-    </div>
-  `;
-
-  updateRecipientWishlistLive();
-
-  document.getElementById("hide-reveal-btn").addEventListener("click", () => {
-    state.revealOpen = false;
-    renderDrawResultSection();
-  });
-
-  document.querySelectorAll("[data-gift-status]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const nextStatus = btn.getAttribute("data-gift-status");
-      if (!state.assignment?.chatId) return;
-      state.myGiftStatus = nextStatus;
-      document.querySelectorAll("[data-gift-status]").forEach((b) => {
-        b.classList.toggle("active", b.getAttribute("data-gift-status") === nextStatus);
-      });
-      try {
-        await setDoc(
-          doc(db, "rooms", state.roomId, "chatStatus", state.assignment.chatId),
-          { giftStatus: nextStatus, updatedAt: serverTimestamp() },
-          { merge: true }
-        );
-        showToast(`Статус обновлён: ${statusObj ? GIFT_STATUS_LABELS[nextStatus].santa : nextStatus}`);
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  });
-
-  document.getElementById("chat-santa-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const input = document.getElementById("chat-santa-input");
-    const text = input.value.trim();
-    if (!text || !state.assignment?.chatId) return;
-    input.value = "";
-    try {
-      await addDoc(collection(db, "rooms", state.roomId, "chats", state.assignment.chatId, "messages"), {
-        senderRole: "santa",
-        text,
-        createdAt: serverTimestamp()
-      });
-    } catch (err) {
-      console.error(err);
-      showToast(formatError(err), true);
-      input.value = text;
-    }
-  });
-
-  if (state.assignment?.chatId) {
-    subscribeSantaChat(state.assignment.chatId, true);
-  }
-}
-
-function updateRecipientWishlistLive() {
-  const container = document.getElementById("recipient-wishlist-body");
-  if (!container || !state.assignment) return;
-  const recipient = state.participants.find((p) => p.id === state.assignment.recipientId);
-
-  const nameEl = document.getElementById("recipient-name-display");
-  if (nameEl && recipient) {
-    nameEl.textContent = recipient.name;
-  }
-
-  if (!recipient) {
-    container.innerHTML = `<div class="notice">Профиль получателя не найден.</div>`;
-    return;
-  }
-
-  const hasAny = recipient.wishlist || recipient.antiWishlist || recipient.notes;
-
-  container.innerHTML = hasAny
-    ? `
-      ${
-        recipient.wishlist
-          ? `
-        <div class="wishlist-section">
-          <div class="wishlist-section-label">🎁 Что хочет получить</div>
-          <p class="wishlist-text">${escapeHtml(recipient.wishlist)}</p>
-        </div>
-      `
-          : ""
-      }
-      ${
-        recipient.antiWishlist
-          ? `
-        <div class="wishlist-section">
-          <div class="wishlist-section-label">🚫 Чего точно не дарить</div>
-          <p class="wishlist-text">${escapeHtml(recipient.antiWishlist)}</p>
-        </div>
-      `
-          : ""
-      }
-      ${
-        recipient.notes
-          ? `
-        <div class="wishlist-section">
-          <div class="wishlist-section-label">📏 Полезные детали и размеры</div>
-          <p class="wishlist-text">${escapeHtml(recipient.notes)}</p>
-        </div>
-      `
-          : ""
-      }
-    `
-    : `<div class="notice notice-gold">${escapeHtml(
-        recipient.name
-      )} пока не заполнил вишлист — можешь спросить пожелания анонимно в чате ниже!</div>`;
-}
-
-function renderMyProfileSection() {
-  const wrap = document.getElementById("my-profile-section");
-  if (!wrap) return;
-  const me = getMe();
-  if (!me) {
-    wrap.innerHTML = "";
-    return;
-  }
-
-  if (state.editingMyWishlist) {
-    wrap.innerHTML = `
-      <div class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">✏️ Редактировать мой вишлист</h2>
-            <p class="card-subtitle">Если жеребьёвка уже прошла, у твоего Санты карточка обновится автоматически.</p>
-          </div>
-        </div>
-        <form id="edit-my-wishlist-form">
-          <div class="form-group">
-            <label for="edit-my-name">Моё имя</label>
-            <input type="text" id="edit-my-name" required maxlength="50" value="${escapeHtml(me.name)}" />
-          </div>
-          ${renderWishlistFieldsHtml("edit", me)}
-          <div class="btn-row">
-            <button type="submit" class="btn btn-primary" id="save-my-wish-btn">Сохранить изменения</button>
-            <button type="button" class="btn btn-secondary" id="cancel-my-wish-btn">Отмена</button>
-          </div>
-        </form>
-      </div>
-    `;
-
-    bindWishlistChips(
-      document.getElementById("edit-chips"),
-      document.getElementById("edit-wish")
-    );
-
-    document.getElementById("cancel-my-wish-btn").addEventListener("click", () => {
-      state.editingMyWishlist = false;
-      renderMyProfileSection();
-    });
-
-    document.getElementById("edit-my-wishlist-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const btn = document.getElementById("save-my-wish-btn");
-      const name = document.getElementById("edit-my-name").value.trim();
-      const wishlist = document.getElementById("edit-wish").value.trim();
-      const antiWishlist = document.getElementById("edit-anti").value.trim();
-      const notes = document.getElementById("edit-notes").value.trim();
-
-      if (!name) {
-        showToast("Имя не может быть пустым", true);
-        return;
-      }
-
-      btn.disabled = true;
-      try {
-        await updateDoc(doc(db, "rooms", state.roomId, "participants", me.id), {
-          name,
-          wishlist,
-          antiWishlist,
-          notes,
-          updatedAt: serverTimestamp()
-        });
-        state.editingMyWishlist = false;
-        showToast("Вишлист обновлён!");
-        renderMyProfileSection();
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-        btn.disabled = false;
-      }
-    });
-    return;
-  }
-
-  const inboxStatus = GIFT_STATUS_LABELS[state.recipientGiftStatus] || GIFT_STATUS_LABELS.looking;
-  const hasAny = me.wishlist || me.antiWishlist || me.notes;
-
-  const inboxChatHtml =
-    state.room?.status === "drawn" && state.inbox?.chatId
-      ? `
-      <div class="divider"></div>
-      <div>
-        <div class="card-header" style="margin-bottom:8px">
-          <div>
-            <h3 style="font-size:1.12rem;margin-bottom:2px">✉️ Сообщения от твоего Тайного Санты</h3>
-            <p class="card-subtitle">Если твой Санта что-то спросит, переписка появится здесь.</p>
-          </div>
-          <span class="pill pill-green" id="inbox-santa-status-badge">${inboxStatus.icon} ${escapeHtml(
-            inboxStatus.recipient
-          )}</span>
-        </div>
-        <div class="chat-messages" id="chat-inbox-messages">
-          <div class="chat-empty">Пока твой Санта ничего не писал.</div>
-        </div>
-        <form class="chat-input-row" id="chat-inbox-form">
-          <input type="text" id="chat-inbox-input" placeholder="Ответить своему Санте..." maxlength="500" required />
-          <button type="submit" class="btn btn-primary">Ответить</button>
-        </form>
-      </div>
-    `
-      : "";
-
-  wrap.innerHTML = `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">📝 Мой вишлист — ${escapeHtml(me.name)}</h2>
-          <p class="card-subtitle">Эти пожелания видит только тот, кому ты выпал(а) после жеребьёвки.</p>
-        </div>
-        <button type="button" class="btn btn-soft btn-sm" id="start-edit-wish-btn">✏️ Редактировать</button>
-      </div>
 
       ${
-        hasAny
+        !isFirstSetup
           ? `
-          ${
-            me.wishlist
-              ? `<div class="wishlist-section"><div class="wishlist-section-label">🎁 Хочу получить</div><p class="wishlist-text">${escapeHtml(
-                  me.wishlist
-                )}</p></div>`
-              : ""
-          }
-          ${
-            me.antiWishlist
-              ? `<div class="wishlist-section"><div class="wishlist-section-label">🚫 Не дарить</div><p class="wishlist-text">${escapeHtml(
-                  me.antiWishlist
-                )}</p></div>`
-              : ""
-          }
-          ${
-            me.notes
-              ? `<div class="wishlist-section"><div class="wishlist-section-label">📏 Полезные детали</div><p class="wishlist-text">${escapeHtml(
-                  me.notes
-                )}</p></div>`
-              : ""
-          }
-        `
-          : `<div class="notice notice-gold">Ты пока ничего не написал в вишлисте — нажми «Редактировать», чтобы помочь своему Санте!</div>`
-      }
-
-      ${inboxChatHtml}
-    </div>
-  `;
-
-  document.getElementById("start-edit-wish-btn").addEventListener("click", () => {
-    state.editingMyWishlist = true;
-    renderMyProfileSection();
-  });
-
-  if (state.room?.status === "drawn" && state.inbox?.chatId) {
-    const inboxForm = document.getElementById("chat-inbox-form");
-    if (inboxForm) {
-      inboxForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const input = document.getElementById("chat-inbox-input");
-        const text = input.value.trim();
-        if (!text || !state.inbox?.chatId) return;
-        input.value = "";
-        try {
-          await addDoc(collection(db, "rooms", state.roomId, "chats", state.inbox.chatId, "messages"), {
-            senderRole: "recipient",
-            text,
-            createdAt: serverTimestamp()
-          });
-        } catch (err) {
-          console.error(err);
-          showToast(formatError(err), true);
-          input.value = text;
-        }
-      });
-    }
-    subscribeInboxChat(state.inbox.chatId, true);
-  }
-}
-
-function renderMagicLinkSection() {
-  const wrap = document.getElementById("magic-link-section");
-  if (!wrap || !state.pToken) return;
-  const personalUrl = buildParticipantUrl(state.roomId, state.pToken);
-  const tgUrl = buildTelegramShareUrl(
-    personalUrl,
-    `Моя личная ссылка в Тайном Санте (${state.room?.title || state.roomId}) — никому не пересылать!`
-  );
-
-  wrap.innerHTML = `
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title" style="font-size:1.12rem">🔑 Твоя личная ссылка (на всякий случай)</h3>
-          <p class="card-subtitle">Этот браузер уже запомнил тебя. Сохрани ссылку в «Избранное» в Telegram, если захочешь открыть с другого устройства.</p>
-        </div>
-      </div>
-      <div class="copy-box">
-        <input type="text" readonly value="${escapeHtml(personalUrl)}" id="my-personal-link-input" />
-        <button type="button" class="btn btn-primary btn-sm" id="copy-my-link-btn">Копировать</button>
-      </div>
-      <div class="btn-row" style="justify-content:space-between;align-items:center">
-        <a href="${escapeHtml(tgUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm">
-          ✈️ Сохранить в Telegram
-        </a>
-        <button type="button" class="link-btn" style="font-size:0.84rem;color:var(--text-muted)" id="forget-me-btn">
-          Выйти на этом устройстве
-        </button>
-      </div>
-    </div>
-  `;
-
-  document.getElementById("copy-my-link-btn").addEventListener("click", () => {
-    copyText(personalUrl, "Твоя личная ссылка скопирована!");
-  });
-
-  document.getElementById("forget-me-btn").addEventListener("click", () => {
-    const ok = confirm(
-      "Выйти из этого профиля на текущем устройстве? Убедись, что сохранил личную ссылку — без неё войти можно будет только через организатора."
-    );
-    if (!ok) return;
-    saveRoomSession(state.roomId, { pToken: null, participantName: null });
-    navigateTo(buildInviteUrl(state.roomId));
-  });
-}
-
-function renderRoster() {
-  const wrap = document.getElementById("room-roster-wrap");
-  if (!wrap) return;
-
-  if (state.participants.length === 0) {
-    wrap.innerHTML = `
-      <h3 class="card-title" style="font-size:1.15rem">👥 Участники (0)</h3>
-      <p class="card-subtitle">Пока никого нет — будь первым, кто добавится в игру!</p>
-    `;
-    return;
-  }
-
-  wrap.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h3 class="card-title" style="font-size:1.15rem">👥 Кто уже в игре (${state.participants.length})</h3>
-        <p class="card-subtitle">Показываются только имена и готовность вишлиста — содержимое вишлиста увидит только твой Санта.</p>
-      </div>
-    </div>
-    <div class="roster-list">
-      ${state.participants
-        .map((p) => {
-          const isMe = p.id === state.participantId;
-          const hasWish = Boolean((p.wishlist || "").trim() || (p.notes || "").trim());
-          return `
-            <div class="participant-item ${isMe ? "is-me" : ""}">
-              <div class="participant-left">
-                <div class="avatar">${escapeHtml(getInitials(p.name))}</div>
-                <div style="min-width:0">
-                  <div class="participant-name">${escapeHtml(p.name)} ${isMe ? "(это ты)" : ""}</div>
-                  <div class="participant-sub">${hasWish ? "✓ Вишлист заполнен" : "Вишлист пока пуст"}</div>
-                </div>
-              </div>
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">🚫 Исключения <span style="font-weight:400;font-size:0.9rem;color:var(--text-muted)">(необязательно)</span></h2>
+              <p class="card-subtitle">Если двое точно не должны выпасть друг другу — добавь пару и потом нажми «Сохранить и перемешать» выше.</p>
             </div>
-          `;
-        })
-        .join("")}
-    </div>
-  `;
-}
+          </div>
 
-/* ---------------- ANONYMOUS CHAT SUBSCRIPTIONS ---------------- */
-
-function renderChatMessages(containerId, docs, myRole) {
-  const el = document.getElementById(containerId);
-  if (!el) return;
-  if (!docs.length) {
-    el.innerHTML =
-      myRole === "santa"
-        ? `<div class="chat-empty">Сообщений пока нет. Можно анонимно уточнить размер, цвет или адрес.</div>`
-        : `<div class="chat-empty">Пока твой Санта ничего не писал.</div>`;
-    return;
-  }
-
-  el.innerHTML = docs
-    .map((msg) => {
-      const isMe = msg.senderRole === myRole;
-      const authorLabel = isMe
-        ? "Ты"
-        : myRole === "santa"
-        ? "Получатель"
-        : "Твой Тайный Санта";
-      return `
-        <div class="chat-msg ${isMe ? "me" : "other"}">
-          <div class="chat-msg-meta">${escapeHtml(authorLabel)}</div>
-          <div>${escapeHtml(msg.text)}</div>
-        </div>
-      `;
-    })
-    .join("");
-  el.scrollTop = el.scrollHeight;
-}
-
-function subscribeSantaChat(chatId, forceResubscribeRender = false) {
-  if (!chatId) return;
-  if (state.activeSantaChatId === chatId && !forceResubscribeRender) return;
-
-  if (state.activeSantaChatId !== chatId) {
-    if (state.santaChatUnsub) state.santaChatUnsub();
-    if (state.santaChatStatusUnsub) state.santaChatStatusUnsub();
-    state.activeSantaChatId = chatId;
-
-    const q = query(
-      collection(db, "rooms", state.roomId, "chats", chatId, "messages"),
-      orderBy("createdAt", "asc")
-    );
-    state.santaChatUnsub = onSnapshot(q, (snap) => {
-      state.lastSantaMsgs = snap.docs.map((d) => d.data());
-      renderChatMessages("chat-santa-messages", state.lastSantaMsgs, "santa");
-    });
-
-    state.santaChatStatusUnsub = onSnapshot(
-      doc(db, "rooms", state.roomId, "chatStatus", chatId),
-      (snap) => {
-        if (snap.exists() && snap.data().giftStatus) {
-          state.myGiftStatus = snap.data().giftStatus;
-          document.querySelectorAll("[data-gift-status]").forEach((b) => {
-            b.classList.toggle("active", b.getAttribute("data-gift-status") === state.myGiftStatus);
-          });
-        }
-      }
-    );
-  } else if (state.lastSantaMsgs) {
-    renderChatMessages("chat-santa-messages", state.lastSantaMsgs, "santa");
-  }
-}
-
-function subscribeInboxChat(chatId, forceRender = false) {
-  if (!chatId) return;
-  if (state.activeInboxChatId !== chatId) {
-    if (state.inboxChatUnsub) state.inboxChatUnsub();
-    if (state.inboxChatStatusUnsub) state.inboxChatStatusUnsub();
-    state.activeInboxChatId = chatId;
-
-    const q = query(
-      collection(db, "rooms", state.roomId, "chats", chatId, "messages"),
-      orderBy("createdAt", "asc")
-    );
-    state.inboxChatUnsub = onSnapshot(q, (snap) => {
-      state.lastInboxMsgs = snap.docs.map((d) => d.data());
-      if (!document.getElementById("chat-inbox-messages") && state.viewMode === "participant") {
-        renderMyProfileSection();
-      }
-      renderChatMessages("chat-inbox-messages", state.lastInboxMsgs, "recipient");
-    });
-
-    state.inboxChatStatusUnsub = onSnapshot(
-      doc(db, "rooms", state.roomId, "chatStatus", chatId),
-      (snap) => {
-        if (snap.exists() && snap.data().giftStatus) {
-          state.recipientGiftStatus = snap.data().giftStatus;
-          const badge = document.getElementById("inbox-santa-status-badge");
-          const info = GIFT_STATUS_LABELS[state.recipientGiftStatus] || GIFT_STATUS_LABELS.looking;
-          if (badge) badge.textContent = `${info.icon} ${info.recipient}`;
-        }
-      }
-    );
-  } else if (forceRender && state.lastInboxMsgs) {
-    renderChatMessages("chat-inbox-messages", state.lastInboxMsgs, "recipient");
-  }
-}
-
-/* ---------------- ADMIN / ORGANIZER PANEL ---------------- */
-
-function renderAdminShareCard() {
-  const card = document.getElementById("admin-share-card");
-  if (!card) return;
-
-  const inviteUrl = buildInviteUrl(state.roomId);
-  const adminUrl = buildAdminUrl(state.roomId, state.adminToken);
-  const tgInviteUrl = buildTelegramShareUrl(
-    inviteUrl,
-    `Привет! Заходи в «${state.room.title}» — напиши своё имя и вишлист для Тайного Санты:`
-  );
-
-  card.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">📣 Пригласить друзей</h2>
-        <p class="card-subtitle">Отправь эту общую ссылку в групповой чат — каждый зайдёт и заполнит свой вишлист.</p>
-      </div>
-      <span class="pill pill-green">Код: ${escapeHtml(state.roomId)}</span>
-    </div>
-
-    <div class="copy-box">
-      <input type="text" readonly value="${escapeHtml(inviteUrl)}" id="invite-url-input" />
-      <button type="button" class="btn btn-primary btn-sm" id="copy-invite-btn">Копировать</button>
-    </div>
-
-    <div class="btn-row">
-      <a href="${escapeHtml(tgInviteUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-soft btn-sm">
-        ✈️ Поделиться в Telegram
-      </a>
-      <button type="button" class="btn btn-secondary btn-sm" id="copy-admin-url-btn">
-        🔐 Скопировать мою админ-ссылку
-      </button>
-    </div>
-
-    <div class="notice notice-green" style="margin-top:14px">
-      <strong>Честная тайна:</strong> даже ты как организатор не увидишь чужие пары после жеребьёвки — только своего получателя во вкладке «Моя игра».
-    </div>
-  `;
-
-  document.getElementById("copy-invite-btn").addEventListener("click", () => {
-    copyText(inviteUrl, "Ссылка-приглашение скопирована!");
-  });
-
-  document.getElementById("copy-admin-url-btn").addEventListener("click", () => {
-    copyText(adminUrl, "Твоя ссылка организатора скопирована! Никому её не показывай.");
-  });
-}
-
-function renderAdminDrawCard() {
-  const card = document.getElementById("admin-draw-card");
-  if (!card || !state.room) return;
-
-  const isDrawn = state.room.status === "drawn";
-  const count = state.participants.length;
-
-  if (isDrawn) {
-    card.innerHTML = `
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">🎉 Жеребьёвка уже проведена!</h2>
-          <p class="card-subtitle">Участников распределено: ${count}. Теперь каждый может открыть сайт и увидеть своего получателя.</p>
-        </div>
-        <span class="pill pill-red">Идёт обмен подарками</span>
-      </div>
-      <div class="btn-row">
-        ${
-          state.pToken
-            ? `<button type="button" class="btn btn-primary" id="admin-go-play-btn">🎅 Посмотреть, кто выпал мне</button>`
-            : ""
-        }
-        <button type="button" class="btn btn-danger-soft" id="reset-draw-btn">🔄 Сбросить и переиграть</button>
-      </div>
-      <p class="field-hint" style="margin-top:8px">Сброс нужен только в крайнем случае — например, если кто-то забыл записаться до запуска и нужно всех перемешать заново.</p>
-    `;
-
-    const playBtn = document.getElementById("admin-go-play-btn");
-    if (playBtn) {
-      playBtn.addEventListener("click", () => {
-        state.viewMode = "participant";
-        renderTopbarActions();
-        renderRoomShell();
-        subscribeSecretResult();
-      });
-    }
-
-    document.getElementById("reset-draw-btn").addEventListener("click", handleResetDraw);
-    return;
-  }
-
-  const ready = count >= 2;
-  const warningHtml =
-    count === 2
-      ? `<div class="notice notice-gold" style="margin-bottom:14px">Сейчас только 2 участника — при таком количестве понятно, кто кому дарит. Для настоящей тайны подожди минимум 3 человек (но если тестируешь, можно нажать и сейчас).</div>`
-      : count < 2
-      ? `<div class="notice notice-gold" style="margin-bottom:14px">Нужно минимум 2 участника (а лучше от 3 и больше), чтобы запустить жеребьёвку.</div>`
-      : "";
-
-  card.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">🎲 Провести жеребьёвку</h2>
-        <p class="card-subtitle">Нажимай, когда все друзья добавятся в список ниже.</p>
-      </div>
-      <span class="pill pill-gold">В игре сейчас: ${count}</span>
-    </div>
-    ${warningHtml}
-    <button type="button" class="btn btn-festive btn-block" id="run-draw-btn" ${
-      ready ? "" : "disabled"
-    }>
-      🎲 Распределить участников (${count})
-    </button>
-  `;
-
-  document.getElementById("run-draw-btn").addEventListener("click", handleRunDraw);
-}
-
-async function handleRunDraw() {
-  const btn = document.getElementById("run-draw-btn");
-  if (!btn) return;
-  if (state.participants.length < 2) return;
-
-  const emptyCount = state.participants.filter(
-    (p) => !(p.wishlist || "").trim() && !(p.notes || "").trim()
-  ).length;
-  if (emptyCount > 0) {
-    const ok = confirm(
-      `У ${emptyCount} участник(ов) вишлист пока пустой. Они смогут заполнить его и после жеребьёвки. Запускаем распределение?`
-    );
-    if (!ok) return;
-  }
-
-  btn.disabled = true;
-  btn.textContent = "Распределяем пары...";
-
-  try {
-    const pairs = computeSecretSantaPairs(state.participants, state.room.exclusions || []);
-    const decryptedTokens = new Map();
-
-    for (const p of state.participants) {
-      const tok = await decryptTokenByAdmin(state.adminPrivateKeyJwk, p.encryptedToken);
-      if (!tok) {
-        throw new Error(`Не удалось восстановить токен участника ${p.name}`);
-      }
-      decryptedTokens.set(p.id, tok);
-    }
-
-    const drawNonce = randomToken(10);
-    const ops = [];
-
-    for (const { giver, recipient } of pairs) {
-      const giverToken = decryptedTokens.get(giver.id);
-      const recipientToken = decryptedTokens.get(recipient.id);
-      const chatId = randomToken(24);
-
-      ops.push({
-        type: "set",
-        ref: doc(db, "rooms", state.roomId, "assignments", giverToken),
-        data: {
-          recipientId: recipient.id,
-          chatId,
-          drawNonce,
-          createdAt: serverTimestamp()
-        }
-      });
-
-      ops.push({
-        type: "set",
-        ref: doc(db, "rooms", state.roomId, "inboxes", recipientToken),
-        data: {
-          chatId,
-          drawNonce,
-          createdAt: serverTimestamp()
-        }
-      });
-
-      ops.push({
-        type: "set",
-        ref: doc(db, "rooms", state.roomId, "chatStatus", chatId),
-        data: {
-          giftStatus: "looking",
-          updatedAt: serverTimestamp()
-        }
-      });
-    }
-
-    ops.push({
-      type: "update",
-      ref: doc(db, "rooms", state.roomId),
-      data: {
-        status: "drawn",
-        drawNonce,
-        drawnAt: serverTimestamp()
-      }
-    });
-
-    // Commit in chunks of 400 (Firestore batch limit is 500)
-    for (let i = 0; i < ops.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const op of ops.slice(i, i + 400)) {
-        if (op.type === "set") batch.set(op.ref, op.data);
-        if (op.type === "update") batch.update(op.ref, op.data);
-      }
-      await batch.commit();
-    }
-
-    showToast("Готово! Все участники получили своих получателей.");
-  } catch (err) {
-    console.error(err);
-    showToast(formatError(err), true);
-    btn.disabled = false;
-    btn.textContent = `🎲 Распределить участников (${state.participants.length})`;
-  }
-}
-
-async function handleResetDraw() {
-  const ok = confirm(
-    "Точно сбросить текущую жеребьёвку? Старые пары и анонимные чаты станут недоступны, и нужно будет провести распределение заново."
-  );
-  if (!ok) return;
-
-  const btn = document.getElementById("reset-draw-btn");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Сбрасываем...";
-  }
-
-  try {
-    const ops = [];
-    for (const p of state.participants) {
-      const tok = await decryptTokenByAdmin(state.adminPrivateKeyJwk, p.encryptedToken);
-      if (tok) {
-        ops.push({ type: "delete", ref: doc(db, "rooms", state.roomId, "assignments", tok) });
-        ops.push({ type: "delete", ref: doc(db, "rooms", state.roomId, "inboxes", tok) });
-      }
-    }
-    ops.push({
-      type: "update",
-      ref: doc(db, "rooms", state.roomId),
-      data: {
-        status: "open",
-        drawNonce: null
-      }
-    });
-
-    for (let i = 0; i < ops.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const op of ops.slice(i, i + 400)) {
-        if (op.type === "delete") batch.delete(op.ref);
-        if (op.type === "update") batch.update(op.ref, op.data);
-      }
-      await batch.commit();
-    }
-
-    state.revealOpen = false;
-    state.myGiftStatus = "looking";
-    state.recipientGiftStatus = "looking";
-    showToast("Жеребьёвка сброшена — можно добавлять людей и крутить заново.");
-  } catch (err) {
-    console.error(err);
-    showToast(formatError(err), true);
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "🔄 Сбросить и переиграть";
-    }
-  }
-}
-
-function renderAdminParticipants() {
-  const card = document.getElementById("admin-participants-card");
-  if (!card || !state.room) return;
-  const isOpen = state.room.status === "open";
-
-  card.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">👥 Участники (${state.participants.length})</h2>
-        <p class="card-subtitle">Если кто-то потерял свою страницу, нажми «Личная ссылка» и скинь ему в личку.</p>
-      </div>
-    </div>
-
-    <div class="stack" style="gap:10px" id="admin-participants-list">
-      ${
-        state.participants.length
-          ? state.participants
-              .map((p) => {
-                const hasWish = Boolean((p.wishlist || "").trim() || (p.notes || "").trim());
-                return `
-                  <div class="admin-participant-row">
-                    <div class="participant-left">
-                      <div class="avatar">${escapeHtml(getInitials(p.name))}</div>
-                      <div>
-                        <div class="participant-name">${escapeHtml(p.name)} ${
-                  p.id === state.participantId ? "(ты)" : ""
-                }</div>
-                        <div class="participant-sub">${
-                          hasWish ? "✓ Вишлист заполнен" : "Вишлист пустой"
-                        }</div>
-                      </div>
-                    </div>
-                    <div class="admin-participant-actions">
-                      <button type="button" class="btn btn-soft btn-sm" data-copy-plink="${escapeHtml(
-                        p.id
-                      )}">🔗 Личная ссылка</button>
-                      ${
-                        isOpen
-                          ? `<button type="button" class="btn btn-danger-soft btn-sm" data-del-p="${escapeHtml(
-                              p.id
-                            )}">Удалить</button>`
-                          : ""
-                      }
-                    </div>
-                  </div>
-                `;
-              })
-              .join("")
-          : `<div class="notice">Пока никто не присоединился.</div>`
-      }
-    </div>
-
-    ${
-      isOpen
-        ? `
-        <div class="divider"></div>
-        <form id="admin-add-participant-form" class="chat-input-row" style="flex-wrap:wrap">
-          <input type="text" id="admin-manual-name" placeholder="Добавить участника вручную (имя)..." maxlength="50" style="flex:1;min-width:200px" required />
-          <button type="submit" class="btn btn-secondary">+ Добавить и скопировать ссылку</button>
-        </form>
-      `
-        : ""
-    }
-  `;
-
-  card.querySelectorAll("[data-copy-plink]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const pId = btn.getAttribute("data-copy-plink");
-      const p = state.participants.find((x) => x.id === pId);
-      if (!p) return;
-      try {
-        const tok = await decryptTokenByAdmin(state.adminPrivateKeyJwk, p.encryptedToken);
-        const link = buildParticipantUrl(state.roomId, tok);
-        await copyText(link, `Личная ссылка для ${p.name} скопирована!`);
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  });
-
-  card.querySelectorAll("[data-del-p]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const pId = btn.getAttribute("data-del-p");
-      const p = state.participants.find((x) => x.id === pId);
-      if (!p) return;
-      if (!confirm(`Удалить участника «${p.name}» из игры?`)) return;
-      try {
-        await deleteDoc(doc(db, "rooms", state.roomId, "participants", pId));
-        const nextEx = (state.room.exclusions || []).filter((ex) => ex.a !== pId && ex.b !== pId);
-        if (nextEx.length !== (state.room.exclusions || []).length) {
-          await updateDoc(doc(db, "rooms", state.roomId), { exclusions: nextEx });
-        }
-        showToast(`${p.name} удалён из списка.`);
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  });
-
-  const addForm = document.getElementById("admin-add-participant-form");
-  if (addForm) {
-    addForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const input = document.getElementById("admin-manual-name");
-      const name = input.value.trim();
-      if (!name) return;
-      try {
-        const pToken = randomToken(24);
-        const participantId = await participantIdFromToken(pToken);
-        const encryptedToken = await encryptTokenForAdmin(state.room.publicKeyJwk, pToken);
-
-        await setDoc(doc(db, "rooms", state.roomId, "participants", participantId), {
-          name,
-          wishlist: "",
-          antiWishlist: "",
-          notes: "",
-          encryptedToken,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        });
-
-        input.value = "";
-        const link = buildParticipantUrl(state.roomId, pToken);
-        await copyText(link, `${name} добавлен(а)! Личная ссылка уже в буфере обмена.`);
-      } catch (err) {
-        console.error(err);
-        showToast(formatError(err), true);
-      }
-    });
-  }
-}
-
-function renderAdminExclusions() {
-  const card = document.getElementById("admin-exclusions-card");
-  if (!card || !state.room) return;
-
-  const isOpen = state.room.status === "open";
-  const exclusions = state.room.exclusions || [];
-  const pMap = new Map(state.participants.map((p) => [p.id, p.name]));
-
-  const validExclusions = exclusions.filter((ex) => pMap.has(ex.a) && pMap.has(ex.b));
-
-  const optionsHtml = state.participants
-    .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
-    .join("");
-
-  card.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">🚫 Исключения <span class="optional-tag">(необязательно)</span></h2>
-        <p class="card-subtitle">Если двое не должны выпасть друг другу (например, пара или родственники), добавь их сюда до жеребьёвки.</p>
-      </div>
-    </div>
-
-    ${
-      isOpen && state.participants.length >= 3
-        ? `
-        <form id="add-exclusion-form" class="exclusion-row">
-          <select id="ex-a">${optionsHtml}</select>
-          <span style="text-align:center;font-weight:700;color:var(--text-muted)">↔</span>
-          <select id="ex-b">${optionsHtml}</select>
-          <button type="submit" class="btn btn-secondary">Добавить</button>
-        </form>
-      `
-        : isOpen
-        ? `<p class="field-hint">Исключения можно будет добавить, когда соберётся хотя бы 3 участника.</p>`
-        : ""
-    }
-
-    <div class="exclusion-tags">
-      ${
-        validExclusions.length
-          ? validExclusions
-              .map(
-                (ex, idx) => `
-              <span class="exclusion-tag">
-                ${escapeHtml(pMap.get(ex.a))} ↔ ${escapeHtml(pMap.get(ex.b))}
-                ${
-                  isOpen
-                    ? `<button type="button" data-remove-ex="${idx}" title="Убрать">×</button>`
-                    : ""
-                }
-              </span>
+          ${
+            namesListForSelect.length >= 3
+              ? `
+              <form id="adm-exclusion-form" class="exclusion-row">
+                <select id="adm-ex-a">
+                  ${namesListForSelect
+                    .map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
+                    .join("")}
+                </select>
+                <span style="text-align:center;font-weight:700;color:var(--text-muted)">↔</span>
+                <select id="adm-ex-b">
+                  ${namesListForSelect
+                    .map((n) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`)
+                    .join("")}
+                </select>
+                <button type="submit" class="btn btn-secondary">Добавить</button>
+              </form>
             `
+              : `<p class="field-hint">Добавь минимум 3 участников, чтобы настраивать исключения.</p>`
+          }
+
+          <div class="exclusion-tags">
+            ${
+              exclusions.length
+                ? exclusions
+                    .map(
+                      (ex, idx) => `
+                    <span class="exclusion-tag">
+                      ${escapeHtml(ex.aName)} ↔ ${escapeHtml(ex.bName)}
+                      <button type="button" data-del-ex="${idx}" title="Убрать">×</button>
+                    </span>
+                  `
+                    )
+                    .join("")
+                : `<span class="field-hint">Исключений пока нет.</span>`
+            }
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">👀 Кто уже крутил рулетку</h2>
+              <p class="card-subtitle">Если кто-то случайно нажал чужое имя, нажми «Сбросить отметку» — и человек сможет выбрать заново. Пары здесь не показываются.</p>
+            </div>
+          </div>
+          <div class="stack" style="gap:10px">
+            ${state.participants
+              .map(
+                (p) => `
+                <div class="admin-row">
+                  <div>
+                    <strong>${escapeHtml(p.name)}</strong>
+                    <div class="name-tile-sub">${p.claimed ? "✓ Уже узнал(а)" : "⏳ Ещё не заходил(а)"}</div>
+                  </div>
+                  ${
+                    p.claimed
+                      ? `<button type="button" class="btn btn-danger-soft btn-sm" data-unclaim-id="${escapeHtml(
+                          p.id
+                        )}">Сбросить отметку</button>`
+                      : ""
+                  }
+                </div>
+              `
               )
-              .join("")
-          : `<span class="field-hint">Исключений пока нет — каждый может выпасть каждому.</span>`
+              .join("")}
+          </div>
+        </div>
+      `
+          : ""
       }
     </div>
   `;
 
-  if (isOpen && state.participants.length >= 3) {
-    const selB = document.getElementById("ex-b");
-    if (selB && state.participants.length >= 2) {
-      selB.selectedIndex = 1;
-    }
+  document.getElementById("admin-to-game-btn").addEventListener("click", () => {
+    state.screen = "welcome";
+    renderCurrentScreen();
+  });
 
-    document.getElementById("add-exclusion-form").addEventListener("submit", async (e) => {
+  const copyShareBtn = document.getElementById("copy-share-url-btn");
+  if (copyShareBtn) {
+    copyShareBtn.addEventListener("click", () => {
+      copyText(shareUrl, "Ссылка на сайт скопирована — кидай друзьям в чат!");
+    });
+  }
+
+  if (!isFirstSetup && namesListForSelect.length >= 3) {
+    const selB = document.getElementById("adm-ex-b");
+    if (selB) selB.selectedIndex = 1;
+
+    document.getElementById("adm-exclusion-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const a = document.getElementById("ex-a").value;
-      const b = document.getElementById("ex-b").value;
-      if (!a || !b || a === b) {
-        showToast("Выбери двух разных участников", true);
+      const aName = document.getElementById("adm-ex-a").value;
+      const bName = document.getElementById("adm-ex-b").value;
+      if (!aName || !bName || aName === bName) {
+        showToast("Выбери двух разных людей", true);
         return;
       }
-      const already = validExclusions.some(
-        (ex) => (ex.a === a && ex.b === b) || (ex.a === b && ex.b === a)
+      const already = exclusions.some(
+        (ex) =>
+          (ex.aName === aName && ex.bName === bName) ||
+          (ex.aName === bName && ex.bName === aName)
       );
       if (already) {
-        showToast("Такое исключение уже есть");
+        showToast("Такое исключение уже добавлено");
         return;
       }
       try {
-        await updateDoc(doc(db, "rooms", state.roomId), {
-          exclusions: [...validExclusions, { a, b }]
+        await updateDoc(doc(db, "rooms", GAME_DOC_ID), {
+          exclusions: [...exclusions, { aName, bName }]
         });
-        showToast("Исключение добавлено!");
+        showToast("Исключение добавлено! Не забудь нажать «Сохранить и перемешать», чтобы применить.");
       } catch (err) {
         console.error(err);
         showToast(formatError(err), true);
@@ -2458,93 +1229,176 @@ function renderAdminExclusions() {
     });
   }
 
-  card.querySelectorAll("[data-remove-ex]").forEach((btn) => {
+  appEl.querySelectorAll("[data-del-ex]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      const idx = Number(btn.getAttribute("data-remove-ex"));
-      const next = validExclusions.filter((_, i) => i !== idx);
+      const idx = Number(btn.getAttribute("data-del-ex"));
+      const next = exclusions.filter((_, i) => i !== idx);
       try {
-        await updateDoc(doc(db, "rooms", state.roomId), { exclusions: next });
+        await updateDoc(doc(db, "rooms", GAME_DOC_ID), { exclusions: next });
+        showToast("Исключение удалено.");
       } catch (err) {
         console.error(err);
         showToast(formatError(err), true);
       }
     });
   });
-}
 
-function renderAdminSettings() {
-  const card = document.getElementById("admin-settings-card");
-  if (!card || !state.room) return;
+  appEl.querySelectorAll("[data-unclaim-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.getAttribute("data-unclaim-id");
+      const p = state.participants.find((x) => x.id === id);
+      if (!p) return;
+      if (!confirm(`Сбросить отметку для «${p.name}», чтобы это имя снова можно было нажать?`)) {
+        return;
+      }
+      try {
+        await updateDoc(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
+          claimed: false,
+          claimedAt: null
+        });
+        showToast(`Отметка для ${p.name} сброшена.`);
+      } catch (err) {
+        console.error(err);
+        showToast(formatError(err), true);
+      }
+    });
+  });
 
-  card.innerHTML = `
-    <div class="card-header">
-      <div>
-        <h2 class="card-title">⚙️ Настройки комнаты</h2>
-        <p class="card-subtitle">Можно обновить бюджет, дату или правила в любой момент.</p>
-      </div>
-    </div>
-    <form id="admin-settings-form">
-      <div class="form-group">
-        <label for="set-title">Название игры</label>
-        <input type="text" id="set-title" required maxlength="80" value="${escapeHtml(state.room.title || "")}" />
-      </div>
-      <div class="form-grid">
-        <div class="form-group">
-          <label for="set-budget">Бюджет подарка</label>
-          <input type="text" id="set-budget" maxlength="60" value="${escapeHtml(state.room.budget || "")}" />
-        </div>
-        <div class="form-group">
-          <label for="set-date">Дата обмена</label>
-          <input type="date" id="set-date" value="${escapeHtml(state.room.exchangeDate || "")}" />
-        </div>
-      </div>
-      <div class="form-group">
-        <label for="set-desc">Комментарий / правила</label>
-        <textarea id="set-desc" style="min-height:70px">${escapeHtml(state.room.description || "")}</textarea>
-      </div>
-      <button type="submit" class="btn btn-primary">Сохранить настройки</button>
-    </form>
-  `;
-
-  document.getElementById("admin-settings-form").addEventListener("submit", async (e) => {
+  document.getElementById("admin-setup-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const title = document.getElementById("set-title").value.trim();
-    const budget = document.getElementById("set-budget").value.trim();
-    const exchangeDate = document.getElementById("set-date").value;
-    const description = document.getElementById("set-desc").value.trim();
-    if (!title) return;
+
+    if (!isFirstSetup && state.participants.some((p) => p.claimed)) {
+      const ok = confirm(
+        "Некоторые участники уже открыли свои имена! Если перемешать заново, все старые пары сбросятся, и каждому нужно будет крутить снова. Продолжить?"
+      );
+      if (!ok) return;
+    }
+
+    const title = document.getElementById("adm-title").value.trim() || "Тайный Санта";
+    const greeting = document.getElementById("adm-greeting").value.trim();
+    const rawNames = document.getElementById("adm-names").value;
+    const noMutual = document.getElementById("adm-no-mutual").checked;
+
+    const names = rawNames
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (names.length < 2) {
+      showToast("Добавь минимум 2 имени (а лучше 3 и больше).", true);
+      return;
+    }
+
+    const seenLower = new Set();
+    for (const n of names) {
+      const low = n.toLowerCase();
+      if (seenLower.has(low)) {
+        showToast(`Имя «${n}» написано два раза — добавь фамилию или инициал, чтобы различать.`, true);
+        return;
+      }
+      seenLower.add(low);
+    }
+
+    const saveBtn = document.getElementById("adm-save-shuffle-btn");
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Перемешиваем...";
 
     try {
-      await updateDoc(doc(db, "rooms", state.roomId), {
-        title,
-        budget,
-        exchangeDate,
-        description
+      let adminHash = state.room?.adminHash || null;
+      if (isFirstSetup) {
+        const secret = document.getElementById("adm-secret").value.trim();
+        if (!secret) {
+          showToast("Придумай секретное слово админа", true);
+          saveBtn.disabled = false;
+          return;
+        }
+        adminHash = await sha256Hex(`admin:${secret}`);
+        setSavedAdminSecret(secret);
+        state.adminAuthorized = true;
+      }
+
+      const gameVersion = randomToken(10);
+      const newParticipants = names.map((name, order) => ({
+        id: `p_${order}_${randomToken(6)}`,
+        name,
+        order
+      }));
+
+      const validExclusions = (state.room?.exclusions || []).filter(
+        (ex) => seenLower.has(ex.aName.toLowerCase()) && seenLower.has(ex.bName.toLowerCase())
+      );
+
+      const pairs = computeBijectionPairs(newParticipants, validExclusions, noMutual);
+
+      // Delete old participant and assignment docs first
+      const oldPartsSnap = await getDocs(collection(db, "rooms", GAME_DOC_ID, "participants"));
+      const ops = [];
+
+      for (const oldDoc of oldPartsSnap.docs) {
+        ops.push({ type: "delete", ref: doc(db, "rooms", GAME_DOC_ID, "participants", oldDoc.id) });
+        ops.push({ type: "delete", ref: doc(db, "rooms", GAME_DOC_ID, "assignments", oldDoc.id) });
+      }
+
+      ops.push({
+        type: "set",
+        ref: doc(db, "rooms", GAME_DOC_ID),
+        data: {
+          title,
+          greeting,
+          gameVersion,
+          noMutual,
+          exclusions: validExclusions,
+          adminHash,
+          updatedAt: serverTimestamp()
+        }
       });
-      showToast("Настройки сохранены!");
+
+      for (const { giver, recipient } of pairs) {
+        ops.push({
+          type: "set",
+          ref: doc(db, "rooms", GAME_DOC_ID, "participants", giver.id),
+          data: {
+            name: giver.name,
+            order: giver.order,
+            claimed: false,
+            claimedAt: null
+          }
+        });
+        ops.push({
+          type: "set",
+          ref: doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id),
+          data: {
+            targetId: recipient.id,
+            targetName: recipient.name,
+            gameVersion
+          }
+        });
+      }
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const op of ops.slice(i, i + 400)) {
+          if (op.type === "delete") batch.delete(op.ref);
+          if (op.type === "set") batch.set(op.ref, op.data);
+        }
+        await batch.commit();
+      }
+
+      setSavedClaim(null);
+      showToast("Готово! Все участники честно перемешаны — скидывай обычную ссылку друзьям!");
     } catch (err) {
       console.error(err);
       showToast(formatError(err), true);
+      saveBtn.disabled = false;
+      saveBtn.textContent = isFirstSetup
+        ? "Перемешать и запустить игру!"
+        : "Сохранить список и перемешать всех заново";
     }
   });
 }
 
-/* ---------------- BOOTSTRAP ---------------- */
-
-function bootFromUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const rawRoom = params.get("room");
-  const pToken = params.get("p");
-  const adminToken = params.get("admin");
-
-  if (!rawRoom) {
-    renderHomeView();
-    return;
-  }
-
-  const roomId = rawRoom.trim().toUpperCase();
-  loadRoomView(roomId, pToken, adminToken);
-}
+/* ---------------- Boot ---------------- */
 
 initSnow();
-bootFromUrl();
+updateMusicButton();
+initApp();

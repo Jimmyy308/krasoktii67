@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Тайный Санта — Обмен подарками и вишлисты</title>
-  <meta name="description" content="Удобный Тайный Санта с вишлистами, жеребьёвкой и анонимным чатом — без паролей и PIN-кодов." />
+  <title>Тайный Санта — Новогодний рандомайзер</title>
+  <meta name="description" content="Новогодний Тайный Санта: выбери своё имя и узнай, кому даришь подарок!" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎅</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -13,28 +13,32 @@
 </head>
 <body>
   <div class="snow-layer" aria-hidden="true" id="snow-layer"></div>
+  <div class="confetti-layer" aria-hidden="true" id="confetti-layer"></div>
 
   <header class="topbar">
     <div class="container topbar-inner">
       <a href="./" class="brand" id="brand-home">
         <span class="brand-icon" aria-hidden="true">🎅</span>
-        <span class="brand-text">Тайный Санта</span>
+        <span class="brand-text" id="brand-title">Тайный Санта</span>
       </a>
-      <div class="topbar-actions" id="topbar-actions"></div>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="music-toggle-btn">🔇 Музыка: выкл</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="snow-toggle-btn">❄️ Снег</button>
+      </div>
     </div>
   </header>
 
   <main class="container main-content" id="app">
     <div class="loading-state">
       <div class="spinner" aria-hidden="true"></div>
-      <p>Загружаем праздничную мастерскую...</p>
+      <p>Готовим праздничный рандомайзер...</p>
     </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Тайный Санта • Вишлисты и честная жеребьёвка</span>
-      <button type="button" class="link-btn" id="toggle-snow-btn">❄️ Снег: вкл</button>
+      <span>Тайный Санта • Честное распределение без повторов</span>
+      <button type="button" class="link-btn footer-admin-btn" id="open-admin-btn">⚙️ Админ</button>
     </div>
   </footer>
 
