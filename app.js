@@ -25,6 +25,21 @@ const DEFAULT_TITLE = "Тайный Санта";
 const DEFAULT_GREETING =
   "Любимые красотки, уже скоро Новый Год и волшебство так же рядом.\nПора выбрать, кто кому будет дарить подарки!\n\nОбнял, приподнял — ИИ Антона А.А.";
 
+const FORTUNES_2027 = [
+  "🔮 В 2027 году все 8 красоток соберутся на самый сочный шашлык без единого опоздания!",
+  "🔮 Болото шепчет: в новом году тебя ждёт неожиданный сюрприз, от которого захочется танцевать под любимый трек!",
+  "🔮 В 2027-м деньги будут липнуть как тина на сапоги, а все планы — сбываться с первого раза!",
+  "🔮 Осторожно: в новом году уровень уюта, смеха и крутых фоток в компании побьёт все рекорды!",
+  "🔮 Лягушка нагадала: ближайшая тусовка с Красотками станет самой легендарной за весь год!",
+  "🔮 В 2027 году у тебя будет столько энергии, что даже главный тренер болота попросит поделиться секретом!",
+  "🔮 Подарок, который ты выберешь, попадёт прямо в сердечко — твой вкус в этом году на 10 из 10!",
+  "🔮 Звёзды (и светлячки над болотом) говорят: меньше стресса, больше вкусняшек, тёплых объятий и весёлых ночей!",
+  "🔮 В 2027-м любая сложная задача решится так же легко, как закинуть удочку в родное болото!",
+  "🔮 Тебя ждут крутые поездки, спонтанные посиделки и куча поводов сказать: «Вот это вайб!»",
+  "🔮 Ква-ква! В новом году рядом всегда будут именно те люди, с которыми тепло, смешно и спокойно!",
+  "🔮 Секретный прогноз: в 2027-м ты точно вытянешь свой самый счастливый билет (и не один раз)!"
+];
+
 const appEl = document.getElementById("app");
 const brandTitleEl = document.getElementById("brand-title");
 const musicToggleBtn = document.getElementById("music-toggle-btn");
@@ -48,6 +63,8 @@ const state = {
   pendingPick: null,
   revealedTarget: null,
   hideTarget: false,
+  currentFortune: "",
+  allCaughtCelebrated: false,
   adminAuthorized: false,
   musicPlaying: false,
   personMusicActive: false,
@@ -906,11 +923,20 @@ let initDone = false;
 async function initApp() {
   cleanupListeners();
 
+  document.getElementById("brand-santa-icon").addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    launchConfetti();
+    AudioEngine.playRevealFanfare();
+    showToast("🎅 Хо-хо-хо! С наступающим Новым годом!");
+  });
+
   document.getElementById("brand-home").addEventListener("click", (e) => {
     e.preventDefault();
     stopPersonMusic();
     state.adminAuthorized = false;
     state.revealedTarget = null;
+    state.currentFortune = "";
     state.screen = "welcome";
     renderCurrentScreen();
   });
@@ -1150,31 +1176,41 @@ async function proceedFromWelcome(allowMusic = true) {
 
   if (saved && saved.gameVersion === state.room?.gameVersion) {
     const me = roster.find((p) => p.id === saved.participantId);
-    if (me && me.claimed) {
+    if (me) {
       try {
-        const assignSnap = await getDoc(
-          doc(db, "rooms", GAME_DOC_ID, "assignments", me.id)
+        const meSnap = await withTimeout(
+          getDoc(doc(db, "rooms", GAME_DOC_ID, "participants", me.id)),
+          10000
         );
-        if (assignSnap.exists()) {
-          const data = assignSnap.data();
-          const targetPerson = roster.find((p) => p.id === data.targetId);
-          state.revealedTarget = {
-            myName: me.name,
-            targetId: data.targetId,
-            targetName: data.targetName
-          };
-          state.hideTarget = false;
-          state.screen = "result";
-          renderCurrentScreen();
-          if (allowMusic && targetPerson?.music) {
-            playPersonMusic(targetPerson);
+        if (meSnap.exists() && meSnap.data().claimed) {
+          const assignSnap = await withTimeout(
+            getDoc(doc(db, "rooms", GAME_DOC_ID, "assignments", me.id)),
+            10000
+          );
+          if (assignSnap.exists()) {
+            const data = assignSnap.data();
+            const targetPerson = roster.find((p) => p.id === data.targetId);
+            state.revealedTarget = {
+              myName: me.name,
+              targetId: data.targetId,
+              targetName: data.targetName
+            };
+            state.hideTarget = false;
+            state.currentFortune = "";
+            state.screen = "result";
+            renderCurrentScreen();
+            if (allowMusic && targetPerson?.music) {
+              playPersonMusic(targetPerson);
+            }
+            return;
           }
-          return;
+        } else {
+          setSavedClaim(null);
         }
       } catch (err) {
         console.error(err);
       }
-    } else if (me && !me.claimed) {
+    } else {
       setSavedClaim(null);
     }
   } else if (saved && state.room?.gameVersion && saved.gameVersion !== state.room.gameVersion) {
@@ -1193,6 +1229,18 @@ function renderPickScreen() {
   const claimedCount = roster.filter((p) => p.claimed).length;
   const remainingCount = roster.length - claimedCount;
 
+  const allCaughtBanner =
+    remainingCount === 0
+      ? `<div class="all-caught-banner">🎉 Все в сборе! В болоте никого не осталось — все ${roster.length} человек уже получили свои пары, пора готовить подарки!</div>`
+      : "";
+
+  if (remainingCount === 0 && !state.allCaughtCelebrated) {
+    state.allCaughtCelebrated = true;
+    launchConfetti();
+  } else if (remainingCount > 0) {
+    state.allCaughtCelebrated = false;
+  }
+
   appEl.innerHTML = `
     <div class="card">
       <div class="card-header">
@@ -1200,8 +1248,14 @@ function renderPickScreen() {
           <h2 class="card-title">Кто ты? Нажми на себя</h2>
           <p class="card-subtitle">Выбери свою карточку, чтобы сходить на рыбалку (уже сходили: ${claimedCount} из ${roster.length}).</p>
         </div>
-        <span class="pill pill-green">🐸 В болоте осталось: ${remainingCount} из ${roster.length}</span>
+        <span class="pill pill-green">${
+          remainingCount === 0
+            ? "🎉 Все пойманы: 8 из 8"
+            : `🐸 В болоте осталось: ${remainingCount} из ${roster.length}`
+        }</span>
       </div>
+
+      ${allCaughtBanner}
 
       <div class="names-grid">
         ${roster
@@ -1344,6 +1398,7 @@ async function startSpinForPerson(person) {
       targetName: targetPerson.name
     };
     state.hideTarget = false;
+    state.currentFortune = "";
     state.pendingPick = null;
     state.screen = "result";
     renderResultScreen(true);
@@ -1398,6 +1453,8 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
         <div class="swamp-line"></div>
         <div class="swamp-bobber"></div>
 
+        <div class="swamp-mist"></div>
+
         <div class="swamp-water">
           <div class="swamp-ripple"></div>
           <span class="swamp-bubble" style="left:45%;animation-delay:0s"></span>
@@ -1405,6 +1462,15 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
           <span class="swamp-bubble" style="left:48%;animation-delay:0.6s"></span>
           <div class="swamp-lily left"></div>
           <div class="swamp-lily right"></div>
+          <div class="swamp-lily-frog" aria-hidden="true">🐸</div>
+        </div>
+
+        <div class="swamp-splash-droplets" aria-hidden="true">
+          <span class="splash-drop"></span>
+          <span class="splash-drop"></span>
+          <span class="splash-drop"></span>
+          <span class="splash-drop"></span>
+          <span class="splash-drop"></span>
         </div>
 
         <div class="swamp-water-glimpse" id="swamp-glimpse">
@@ -1440,13 +1506,20 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
     setTimeout(() => {
       stageEl.classList.remove("is-casting");
       stageEl.classList.add("is-biting");
-      statusEl.textContent = "Опа! Клюёт!! Леска натягивается...";
+      statusEl.textContent = "Буль-буль... что-то тяжёлое!";
 
-      const biteDelays = [90, 95, 105, 115, 130, 150, 175, 200, 230, 260];
+      const biteDelays = [85, 90, 100, 110, 125, 145, 170, 195, 225, 260];
       let step = 0;
 
       function cycleGlimpse() {
         if (step < biteDelays.length) {
+          if (step === 3) {
+            statusEl.textContent = "Кажется, это точно не карась... 👀";
+          } else if (step === 7) {
+            statusEl.textContent = "ДЕРЖИМ! НЕ УПУСТИМ! ТАЩИИИИМ!! 💪";
+            stageEl.classList.add("is-heavy-bite");
+          }
+
           const picked = candidates[Math.floor(Math.random() * candidates.length)];
           glimpsePhotoEl.innerHTML = renderPhotoFrameHtml(picked, "photo-sm");
           glimpseNameEl.textContent = picked.name;
@@ -1455,7 +1528,7 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
           setTimeout(cycleGlimpse, biteDelays[step++]);
         } else {
           // Pull up the caught person!
-          stageEl.classList.remove("is-biting");
+          stageEl.classList.remove("is-biting", "is-heavy-bite");
           stageEl.classList.add("is-pulling", "is-caught");
           statusEl.textContent = `🎉 ВЫТАЩИЛИ! ${finalTarget.name}!`;
           AudioEngine.playSplash();
@@ -1469,7 +1542,172 @@ function runSwampFishingAnimation(myName, finalTarget, onCatchReveal) {
   });
 }
 
-/* ---------------- Final Result Screen ---------------- */
+/* ---------------- PNG Card Generator & Final Result Screen ---------------- */
+
+function parsePhotoFocusY(photoPos) {
+  const str = String(photoPos || "center 25%");
+  const match = str.match(/(\d+(?:\.\d+)?)%/);
+  if (match) return Math.max(0, Math.min(1, parseFloat(match[1]) / 100));
+  if (str.includes("center center")) return 0.5;
+  return 0.25;
+}
+
+function wrapCanvasText(ctx, text, maxWidth) {
+  const words = String(text || "").split(/\s+/);
+  const lines = [];
+  let line = "";
+  for (const w of words) {
+    const test = line ? `${line} ${w}` : w;
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+async function downloadResultCardPng(giverName, targetPerson, fortuneText = "") {
+  const W = 900;
+  const H = 1140;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+
+  // Background gradient
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, "#0b241d");
+  grad.addColorStop(0.55, "#154638");
+  grad.addColorStop(1, "#081a14");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Outer gold frame
+  ctx.strokeStyle = "#e0a32e";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(28, 28, W - 56, H - 56);
+  ctx.strokeStyle = "rgba(255, 230, 158, 0.28)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(42, 42, W - 84, H - 84);
+
+  // Subtle decorative snow dots
+  ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
+  for (let i = 0; i < 40; i++) {
+    const x = 60 + ((i * 197) % (W - 120));
+    const y = 60 + ((i * 263) % (H - 120));
+    ctx.beginPath();
+    ctx.arc(x, y, 2 + (i % 3), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Header
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe69e";
+  ctx.font = "700 32px Inter, Arial, sans-serif";
+  ctx.fillText("🎅 ТАЙНЫЙ САНТА • КРАСОТКИ", W / 2, 118);
+
+  ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+  ctx.font = "600 24px Inter, Arial, sans-serif";
+  ctx.fillText(`Для: ${giverName}  •  Ты даришь подарок:`, W / 2, 174);
+
+  // Portrait circle
+  const cx = W / 2;
+  const cy = 375;
+  const r = 152;
+
+  await new Promise((resolve) => {
+    if (!targetPerson.photo) {
+      resolve();
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      const side = Math.min(iw, ih);
+      const sx = (iw - side) / 2;
+      const focusY = parsePhotoFocusY(targetPerson.photoPos);
+      const sy = ih > iw ? Math.max(0, Math.min(ih - side, (ih - side) * focusY)) : (ih - side) / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(img, sx, sy, side, side, cx - r, cy - r, r * 2, r * 2);
+      ctx.restore();
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = targetPerson.photo;
+  });
+
+  // Gold ring around portrait
+  ctx.beginPath();
+  ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
+  ctx.strokeStyle = "#e0a32e";
+  ctx.lineWidth = 8;
+  ctx.stroke();
+
+  // Target Name (auto-fit inside frame)
+  ctx.fillStyle = "#ffe39b";
+  let nameFontSize = 46;
+  ctx.font = `800 ${nameFontSize}px Unbounded, Inter, Arial, sans-serif`;
+  while (nameFontSize > 26 && ctx.measureText(targetPerson.name).width > W - 130) {
+    nameFontSize -= 2;
+    ctx.font = `800 ${nameFontSize}px Unbounded, Inter, Arial, sans-serif`;
+  }
+  ctx.fillText(targetPerson.name, W / 2, 610);
+
+  // Swamp Title
+  if (targetPerson.title) {
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "700 28px Inter, Arial, sans-serif";
+    ctx.fillText(targetPerson.title, W / 2, 672);
+  }
+
+  // Budget
+  ctx.fillStyle = "rgba(255, 255, 255, 0.88)";
+  ctx.font = "600 24px Inter, Arial, sans-serif";
+  ctx.fillText("💰 Бюджет подарка: от 500 до 1 000 ₽", W / 2, 742);
+
+  // Optional fortune on card
+  if (fortuneText) {
+    ctx.fillStyle = "rgba(255, 230, 158, 0.92)";
+    ctx.font = "500 23px Inter, Arial, sans-serif";
+    const lines = wrapCanvasText(ctx, fortuneText, W - 160);
+    lines.slice(0, 4).forEach((ln, idx) => {
+      ctx.fillText(ln, W / 2, 835 + idx * 34);
+    });
+  }
+
+  // Footer
+  ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+  ctx.font = "500 20px Inter, Arial, sans-serif";
+  ctx.fillText("Секретная памятка • Никому не показывай!", W / 2, H - 78);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error("Не удалось сформировать картинку"));
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `tayny-santa-${targetPerson.id || "card"}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      resolve();
+    }, "image/png");
+  });
+}
 
 function renderResultScreen(justRevealed = false) {
   const data = state.revealedTarget;
@@ -1532,6 +1770,14 @@ function renderResultScreen(justRevealed = false) {
         }
       </div>
 
+      <div class="fortune-box" id="fortune-box">
+        ${
+          state.currentFortune
+            ? `<div>${escapeHtml(state.currentFortune)}</div>`
+            : `<button type="button" class="link-btn" id="reveal-fortune-btn">🔮 Получить новогоднее предсказание на 2027 год</button>`
+        }
+      </div>
+
       <p class="card-subtitle" style="max-width:420px;margin:0 auto 20px">
         ${
           data.isPreview
@@ -1546,6 +1792,11 @@ function renderResultScreen(justRevealed = false) {
             ? `<button type="button" class="btn btn-primary" id="preview-back-admin-btn">← Назад в админку</button>`
             : ""
         }
+        ${
+          !state.hideTarget
+            ? `<button type="button" class="btn btn-primary" id="download-card-btn">📥 Сохранить открытку</button>`
+            : ""
+        }
         <button type="button" class="btn btn-secondary" id="toggle-hide-target-btn">
           ${state.hideTarget ? "👁️ Показать" : "🙈 Скрыть с экрана"}
         </button>
@@ -1557,6 +1808,35 @@ function renderResultScreen(justRevealed = false) {
       </div>
     </div>
   `;
+
+  const fortuneBtn = document.getElementById("reveal-fortune-btn");
+  if (fortuneBtn) {
+    fortuneBtn.addEventListener("click", () => {
+      const pick = FORTUNES_2027[Math.floor(Math.random() * FORTUNES_2027.length)];
+      state.currentFortune = pick;
+      AudioEngine.playTick();
+      const box = document.getElementById("fortune-box");
+      if (box) box.innerHTML = `<div>${escapeHtml(pick)}</div>`;
+    });
+  }
+
+  const downloadBtn = document.getElementById("download-card-btn");
+  if (downloadBtn) {
+    downloadBtn.addEventListener("click", async () => {
+      downloadBtn.disabled = true;
+      downloadBtn.textContent = "Готовим открытку...";
+      try {
+        await downloadResultCardPng(data.myName, targetPerson, state.currentFortune);
+        showToast("Открытка сохранена! Проверь загрузки 📸");
+      } catch (err) {
+        console.error(err);
+        showToast("Не удалось сохранить картинку", true);
+      } finally {
+        downloadBtn.disabled = false;
+        downloadBtn.textContent = "📥 Сохранить открытку";
+      }
+    });
+  }
 
   const backAdminBtn = document.getElementById("preview-back-admin-btn");
   if (backAdminBtn) {
@@ -1727,6 +2007,7 @@ function renderAdminScreen() {
         isPreview: true
       };
       state.hideTarget = false;
+      state.currentFortune = "";
       state.screen = "result";
       renderResultScreen(true);
     });

@@ -221,6 +221,37 @@ p {
   background: rgba(255, 255, 255, 0.12);
   border: 1px solid rgba(255, 255, 255, 0.18);
   font-size: 1.1rem;
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+.brand-icon:hover {
+  transform: scale(1.14) rotate(-8deg);
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.all-caught-banner {
+  background: linear-gradient(135deg, rgba(22, 74, 59, 0.94) 0%, rgba(14, 53, 42, 0.96) 100%);
+  color: #ffe69e;
+  border: 2px solid var(--gold);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  margin-bottom: 18px;
+  text-align: center;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+.fortune-box {
+  margin: 14px auto 18px;
+  max-width: 560px;
+  padding: 14px 18px;
+  border-radius: var(--radius-md);
+  background: rgba(14, 53, 42, 0.1);
+  border: 1.5px dashed rgba(22, 74, 59, 0.35);
+  color: var(--pine-dark);
+  font-size: 0.96rem;
+  font-weight: 600;
 }
 
 .topbar .btn-secondary {
@@ -611,6 +642,98 @@ p {
 
 .swamp-lily.left { left: 26px; bottom: 38px; transform: rotate(-6deg); }
 .swamp-lily.right { right: 32px; bottom: 26px; width: 46px; transform: rotate(8deg); }
+
+.swamp-lily-frog {
+  position: absolute;
+  left: 38px;
+  bottom: 46px;
+  font-size: 1.75rem;
+  z-index: 6;
+  animation: swampFrogBounce 2.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.swamp-stage.is-pulling .swamp-lily-frog,
+.swamp-stage.is-caught .swamp-lily-frog {
+  animation: swampFrogCheer 0.4s ease-in-out infinite alternate;
+}
+
+@keyframes swampFrogBounce {
+  0%, 72%, 100% { transform: translateY(0) rotate(0deg); }
+  80% { transform: translateY(-10px) rotate(-8deg); }
+  90% { transform: translateY(0) rotate(4deg); }
+}
+
+@keyframes swampFrogCheer {
+  0% { transform: translateY(0) scale(1); }
+  100% { transform: translateY(-14px) scale(1.18) rotate(8deg); }
+}
+
+.swamp-mist {
+  position: absolute;
+  left: -15%;
+  right: -15%;
+  bottom: 34%;
+  height: 46px;
+  background: radial-gradient(ellipse at center, rgba(195, 255, 215, 0.16) 0%, transparent 72%);
+  z-index: 4;
+  pointer-events: none;
+  animation: mistDrift 6s ease-in-out infinite alternate;
+}
+
+@keyframes mistDrift {
+  0% { transform: translateX(-4%); opacity: 0.55; }
+  100% { transform: translateX(4%); opacity: 0.9; }
+}
+
+.swamp-splash-droplets {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: 120px;
+  height: 80px;
+  margin-left: -60px;
+  z-index: 7;
+  pointer-events: none;
+}
+
+.splash-drop {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 8px;
+  height: 11px;
+  border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%;
+  background: rgba(185, 255, 225, 0.85);
+  opacity: 0;
+}
+
+.swamp-stage.is-casting .splash-drop,
+.swamp-stage.is-pulling .splash-drop {
+  animation: splashArc 0.72s ease-out forwards;
+}
+
+.splash-drop:nth-child(1) { --sx: -48px; --sy: -54px; animation-delay: 0.02s; }
+.splash-drop:nth-child(2) { --sx: -22px; --sy: -72px; animation-delay: 0.05s; }
+.splash-drop:nth-child(3) { --sx: 0px; --sy: -82px; animation-delay: 0s; }
+.splash-drop:nth-child(4) { --sx: 24px; --sy: -70px; animation-delay: 0.04s; }
+.splash-drop:nth-child(5) { --sx: 50px; --sy: -50px; animation-delay: 0.06s; }
+
+@keyframes splashArc {
+  0% { transform: translate(0, 0) scale(0.5); opacity: 0.95; }
+  55% { opacity: 0.9; }
+  100% { transform: translate(var(--sx, 0), var(--sy, -60px)) scale(1.1); opacity: 0; }
+}
+
+.swamp-stage.is-heavy-bite {
+  animation: stageShake 0.16s ease-in-out infinite;
+}
+
+@keyframes stageShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px) rotate(-0.3deg); }
+  75% { transform: translateX(3px) rotate(0.3deg); }
+}
 
 .swamp-ripple {
   position: absolute;
