@@ -1,24 +1,24 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-app.js";
 import {
-  getFirestore,
+  initializeFirestore,
   doc,
   getDoc,
   collection,
   onSnapshot,
   runTransaction,
   updateDoc,
-  serverTimestamp,
-  writeBatch
+  serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { PARTICIPANTS } from "./participants.js";
 
 const firebaseApp = initializeApp(firebaseConfig);
-const db = getFirestore(firebaseApp);
+const db = initializeFirestore(firebaseApp, {
+  experimentalForceLongPolling: true
+});
 
 const GAME_DOC_ID = "main";
 const CLAIM_STORAGE_KEY = "santa_single_claim_v3";
-const ADMIN_STORAGE_KEY = "santa_single_admin_v3";
 const DEFAULT_ADMIN_SECRET = "krasotki";
 
 const DEFAULT_TITLE = "Тайный Санта";
@@ -200,23 +200,6 @@ function setSavedClaim(data) {
   try {
     if (!data) localStorage.removeItem(CLAIM_STORAGE_KEY);
     else localStorage.setItem(CLAIM_STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // ignore
-  }
-}
-
-function getSavedAdminSecret() {
-  try {
-    return localStorage.getItem(ADMIN_STORAGE_KEY) || "";
-  } catch {
-    return "";
-  }
-}
-
-function setSavedAdminSecret(secret) {
-  try {
-    if (!secret) localStorage.removeItem(ADMIN_STORAGE_KEY);
-    else localStorage.setItem(ADMIN_STORAGE_KEY, secret);
   } catch {
     // ignore
   }
@@ -563,47 +546,75 @@ async function computeRosterSignature() {
   return sha256Hex(canonical);
 }
 
+function withTimeout(promise, ms = 12000, message = "Превышено время ожидания ответа от Firebase (проверь интернет или VPN).") {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms))
+  ]);
+}
+
 async function ensureGameInitialized(forceReshuffle = false) {
   if (PARTICIPANTS.length < 2) return;
 
   const rosterSignature = await computeRosterSignature();
-  const adminHash = await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`);
   const roomRef = doc(db, "rooms", GAME_DOC_ID);
 
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(roomRef);
-    const data = snap.exists() ? snap.data() : null;
-    if (!forceReshuffle && data && data.rosterSignature === rosterSignature) {
+  if (!forceReshuffle) {
+    const quickSnap = await withTimeout(getDoc(roomRef), 12000);
+    const quickData = quickSnap.exists() ? quickSnap.data() : null;
+    if (quickData && quickData.rosterSignature === rosterSignature) {
+      state.room = { id: quickSnap.id, ...quickData };
       return;
     }
+  }
 
-    const pairs = computeBijectionPairs(PARTICIPANTS);
-    const gameVersion = randomToken(10);
+  const adminHash = await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`);
+  let createdRoomData = null;
 
-    tx.set(roomRef, {
-      title: DEFAULT_TITLE,
-      greeting: DEFAULT_GREETING,
-      gameVersion,
-      rosterSignature,
-      adminHash,
-      updatedAt: serverTimestamp()
-    });
+  await withTimeout(
+    runTransaction(db, async (tx) => {
+      const snap = await tx.get(roomRef);
+      const data = snap.exists() ? snap.data() : null;
+      if (!forceReshuffle && data && data.rosterSignature === rosterSignature) {
+        createdRoomData = { id: snap.id, ...data };
+        return;
+      }
 
-    for (let i = 0; i < pairs.length; i++) {
-      const { giver, recipient } = pairs[i];
-      tx.set(doc(db, "rooms", GAME_DOC_ID, "participants", giver.id), {
-        name: giver.name,
-        order: i,
-        claimed: false,
-        claimedAt: null
-      });
-      tx.set(doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id), {
-        targetId: recipient.id,
-        targetName: recipient.name,
-        gameVersion
-      });
-    }
-  });
+      const pairs = computeBijectionPairs(PARTICIPANTS);
+      const gameVersion = randomToken(10);
+      const roomPayload = {
+        title: DEFAULT_TITLE,
+        greeting: DEFAULT_GREETING,
+        gameVersion,
+        rosterSignature,
+        adminHash,
+        updatedAt: serverTimestamp()
+      };
+
+      tx.set(roomRef, roomPayload);
+      createdRoomData = { id: GAME_DOC_ID, ...roomPayload };
+
+      for (let i = 0; i < pairs.length; i++) {
+        const { giver, recipient } = pairs[i];
+        tx.set(doc(db, "rooms", GAME_DOC_ID, "participants", giver.id), {
+          name: giver.name,
+          order: i,
+          claimed: false,
+          claimedAt: null
+        });
+        tx.set(doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id), {
+          targetId: recipient.id,
+          targetName: recipient.name,
+          gameVersion
+        });
+      }
+    }),
+    12000
+  );
+
+  if (createdRoomData) {
+    state.room = createdRoomData;
+  }
 }
 
 function cleanupListeners() {
@@ -616,6 +627,9 @@ function cleanupListeners() {
     }
   }
 }
+
+let initPromise = null;
+let initDone = false;
 
 async function initApp() {
   cleanupListeners();
@@ -630,24 +644,28 @@ async function initApp() {
   const params = new URLSearchParams(window.location.search);
   const urlAdmin = params.get("admin");
   if (urlAdmin) {
-    setSavedAdminSecret(urlAdmin);
+    const h = await sha256Hex(`admin:${urlAdmin}`);
+    const expected = await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`);
+    if (h === expected) {
+      state.adminAuthorized = true;
+      state.screen = "admin";
+    }
   }
 
-  try {
-    if (PARTICIPANTS.length >= 2) {
-      await ensureGameInitialized(false);
-    }
-  } catch (err) {
-    console.error(err);
-    appEl.innerHTML = `
-      <div class="card">
-        <h2>Ошибка подключения к базе</h2>
-        <p>${escapeHtml(formatError(err))}</p>
-        <button type="button" class="btn btn-primary" onclick="location.reload()">Обновить</button>
-      </div>
-    `;
-    return;
-  }
+  // Render immediately without waiting for network
+  renderCurrentScreen();
+
+  initPromise = ensureGameInitialized(false)
+    .then(() => {
+      initDone = true;
+    })
+    .catch((err) => {
+      console.error("Init sync error:", err);
+      initDone = false;
+      throw err;
+    });
+
+  initPromise.catch(() => {});
 
   const unsubRoom = onSnapshot(
     doc(db, "rooms", GAME_DOC_ID),
@@ -655,17 +673,9 @@ async function initApp() {
       state.room = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       brandTitleEl.textContent = state.room?.title || DEFAULT_TITLE;
 
-      const savedSecret = getSavedAdminSecret();
-      if (savedSecret && state.room?.adminHash) {
-        const h = await sha256Hex(`admin:${savedSecret}`);
-        state.adminAuthorized = h === state.room.adminHash;
+      if (state.screen === "admin" || state.screen === "result") {
+        renderCurrentScreen();
       }
-
-      if (urlAdmin && state.screen === "welcome") {
-        state.screen = "admin";
-      }
-
-      renderCurrentScreen();
     },
     (err) => {
       console.error(err);
@@ -786,6 +796,38 @@ function renderWelcomeScreen() {
 }
 
 async function proceedFromWelcome(allowMusic = true) {
+  if (!initDone) {
+    appEl.innerHTML = `
+      <div class="loading-state">
+        <div class="spinner" aria-hidden="true"></div>
+        <p>Подключаемся к игре...</p>
+      </div>
+    `;
+    try {
+      await (initPromise || ensureGameInitialized(false));
+      initDone = true;
+    } catch {
+      try {
+        await ensureGameInitialized(false);
+        initDone = true;
+      } catch (err) {
+        console.error(err);
+        appEl.innerHTML = `
+          <div class="card">
+            <h2>Не удалось подключиться к базе</h2>
+            <p>${escapeHtml(formatError(err))}</p>
+            <button type="button" class="btn btn-primary" id="retry-connect-btn">Попробовать снова</button>
+          </div>
+        `;
+        document.getElementById("retry-connect-btn").addEventListener("click", () => {
+          initPromise = null;
+          proceedFromWelcome(allowMusic);
+        });
+        return;
+      }
+    }
+  }
+
   const saved = getSavedClaim();
   const roster = getRosterList();
 
@@ -924,21 +966,25 @@ async function startSpinForPerson(person) {
   }
 
   try {
-    await runTransaction(db, async (tx) => {
-      const pRef = doc(db, "rooms", GAME_DOC_ID, "participants", person.id);
-      const snap = await tx.get(pRef);
-      if (!snap.exists()) throw new Error("Участник не найден.");
-      if (snap.data().claimed) {
-        throw new Error("Это имя только что уже открыли! Выбери своё.");
-      }
-      tx.update(pRef, {
-        claimed: true,
-        claimedAt: serverTimestamp()
-      });
-    });
+    await withTimeout(
+      runTransaction(db, async (tx) => {
+        const pRef = doc(db, "rooms", GAME_DOC_ID, "participants", person.id);
+        const snap = await tx.get(pRef);
+        if (!snap.exists()) throw new Error("Участник не найден.");
+        if (snap.data().claimed) {
+          throw new Error("Это имя только что уже открыли! Выбери своё.");
+        }
+        tx.update(pRef, {
+          claimed: true,
+          claimedAt: serverTimestamp()
+        });
+      }),
+      12000
+    );
 
-    const assignSnap = await getDoc(
-      doc(db, "rooms", GAME_DOC_ID, "assignments", person.id)
+    const assignSnap = await withTimeout(
+      getDoc(doc(db, "rooms", GAME_DOC_ID, "assignments", person.id)),
+      12000
     );
     if (!assignSnap.exists()) {
       throw new Error("Пара не найдена.");
@@ -957,7 +1003,7 @@ async function startSpinForPerson(person) {
     setSavedClaim({
       participantId: person.id,
       participantName: person.name,
-      gameVersion: state.room.gameVersion
+      gameVersion: state.room?.gameVersion || assignData.gameVersion || ""
     });
 
     state.screen = "spinning";
@@ -1169,7 +1215,13 @@ function renderResultScreen(justRevealed = false) {
 /* ---------------- Lightweight Admin Screen (Only Status & Reset) ---------------- */
 
 openAdminBtn.addEventListener("click", () => {
-  state.screen = state.screen === "admin" ? "welcome" : "admin";
+  if (state.screen === "admin") {
+    state.adminAuthorized = false;
+    state.screen = "welcome";
+  } else {
+    state.adminAuthorized = false;
+    state.screen = "admin";
+  }
   renderCurrentScreen();
 });
 
@@ -1180,7 +1232,7 @@ function renderAdminScreen() {
         <div class="card-header">
           <div>
             <h2 class="card-title">🔐 Вход админа</h2>
-            <p class="card-subtitle">Введи секретное слово (по умолчанию <code>krasotki</code>).</p>
+            <p class="card-subtitle">Введи секретное слово организатора.</p>
           </div>
         </div>
         <form id="admin-login-form">
@@ -1196,6 +1248,7 @@ function renderAdminScreen() {
     `;
 
     document.getElementById("admin-back-btn").addEventListener("click", () => {
+      state.adminAuthorized = false;
       state.screen = "welcome";
       renderCurrentScreen();
     });
@@ -1207,7 +1260,6 @@ function renderAdminScreen() {
       const hash = await sha256Hex(`admin:${secret}`);
       const expected = state.room?.adminHash || (await sha256Hex(`admin:${DEFAULT_ADMIN_SECRET}`));
       if (hash === expected) {
-        setSavedAdminSecret(secret);
         state.adminAuthorized = true;
         renderAdminScreen();
       } else {
@@ -1223,8 +1275,8 @@ function renderAdminScreen() {
     <div class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">👀 Кто уже крутил (${roster.filter((p) => p.claimed).length}/${roster.length})</h2>
-          <p class="card-subtitle">Если кто-то случайно нажал чужое имя, сбрось ему отметку.</p>
+          <h2 class="card-title">⚙️ Админка (${roster.filter((p) => p.claimed).length}/${roster.length})</h2>
+          <p class="card-subtitle">Сбрось отдельное нажатие или перемешай всех заново.</p>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="admin-to-game-btn">← К игре</button>
       </div>
@@ -1263,6 +1315,7 @@ function renderAdminScreen() {
   `;
 
   document.getElementById("admin-to-game-btn").addEventListener("click", () => {
+    state.adminAuthorized = false;
     state.screen = "welcome";
     renderCurrentScreen();
   });
@@ -1274,10 +1327,16 @@ function renderAdminScreen() {
       if (!p) return;
       if (!confirm(`Сбросить отметку для «${p.name}»?`)) return;
       try {
-        await updateDoc(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
-          claimed: false,
-          claimedAt: null
-        });
+        await withTimeout(
+          updateDoc(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
+            claimed: false,
+            claimedAt: null
+          }),
+          12000
+        );
+        if (getSavedClaim()?.participantId === id) {
+          setSavedClaim(null);
+        }
         showToast(`Отметка для ${p.name} сброшена.`);
       } catch (err) {
         console.error(err);
@@ -1288,6 +1347,9 @@ function renderAdminScreen() {
 
   document.getElementById("adm-reshuffle-btn").addEventListener("click", async () => {
     if (!confirm("Перемешать всех заново? Старые пары и отметки сбросятся.")) return;
+    const btn = document.getElementById("adm-reshuffle-btn");
+    btn.disabled = true;
+    btn.textContent = "Перемешиваем...";
     try {
       await ensureGameInitialized(true);
       setSavedClaim(null);
@@ -1295,6 +1357,11 @@ function renderAdminScreen() {
     } catch (err) {
       console.error(err);
       showToast(formatError(err), true);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🎲 Перемешать всех заново";
+      }
     }
   });
 }
