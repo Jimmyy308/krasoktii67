@@ -7,6 +7,7 @@ import {
   onSnapshot,
   runTransaction,
   updateDoc,
+  writeBatch,
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
@@ -736,25 +737,16 @@ function launchConfetti() {
   }, 4200);
 }
 
-/* ---------------- Fair Bijection Solver ---------------- */
+/* ---------------- Fair Live Bijection Solver ---------------- */
 
-function shuffleArray(arr) {
-  const copy = arr.slice();
-  const rand = new Uint32Array(copy.length);
+function randomInt(maxExclusive) {
+  const rand = new Uint32Array(1);
   crypto.getRandomValues(rand);
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = rand[i] % (i + 1);
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
+  return rand[0] % maxExclusive;
 }
 
-function computeBijectionPairs(participants, forbiddenPairs = FORBIDDEN_PAIRS) {
+function buildForbiddenSets(participants, forbiddenPairs = FORBIDDEN_PAIRS) {
   const n = participants.length;
-  if (n < 2) {
-    throw new Error("Нужно минимум 2 участника.");
-  }
-
   const indexById = new Map(participants.map((p, idx) => [p.id, idx]));
   const forbidden = Array.from({ length: n }, (_, i) => new Set([i]));
 
@@ -766,48 +758,90 @@ function computeBijectionPairs(participants, forbiddenPairs = FORBIDDEN_PAIRS) {
       forbidden[idxB].add(idxA);
     }
   }
+  return { indexById, forbidden };
+}
 
-  const allowed = Array.from({ length: n }, (_, i) => {
-    const list = [];
-    for (let j = 0; j < n; j++) {
-      if (!forbidden[i].has(j)) list.push(j);
-    }
-    return list;
-  });
-
+function canCompletePairs(participants, forbiddenPairs, fixedByGiverId) {
+  const n = participants.length;
+  const { indexById, forbidden } = buildForbiddenSets(participants, forbiddenPairs);
   const enforceNoMutual = n >= 3;
-  const order = shuffleArray(Array.from({ length: n }, (_, i) => i)).sort(
-    (a, b) => allowed[a].length - allowed[b].length
-  );
-  const used = new Array(n).fill(false);
-  const assignment = new Array(n).fill(-1);
+
+  const fixedAss = new Map();
+  const used = new Set();
+
+  for (const [gId, rId] of Object.entries(fixedByGiverId || {})) {
+    const gIdx = indexById.get(gId);
+    const rIdx = indexById.get(rId);
+    if (gIdx === undefined || rIdx === undefined) continue;
+    if (forbidden[gIdx].has(rIdx) || used.has(rIdx)) return false;
+    if (enforceNoMutual && fixedAss.get(rIdx) === gIdx) return false;
+    fixedAss.set(gIdx, rIdx);
+    used.add(rIdx);
+  }
+
+  const remaining = [];
+  for (let i = 0; i < n; i++) {
+    if (!fixedAss.has(i)) remaining.push(i);
+  }
+  if (remaining.length === 0) return true;
+
+  const allowed = new Map();
+  for (const g of remaining) {
+    const list = [];
+    for (let r = 0; r < n; r++) {
+      if (!forbidden[g].has(r) && !used.has(r)) list.push(r);
+    }
+    allowed.set(g, list);
+  }
+  remaining.sort((a, b) => allowed.get(a).length - allowed.get(b).length);
 
   function backtrack(step) {
-    if (step === n) return true;
-    const giverIdx = order[step];
-    const candidates = shuffleArray(allowed[giverIdx].filter((r) => !used[r]));
-
-    for (const recipientIdx of candidates) {
-      if (enforceNoMutual && assignment[recipientIdx] === giverIdx) {
-        continue;
-      }
-      assignment[giverIdx] = recipientIdx;
-      used[recipientIdx] = true;
+    if (step === remaining.length) return true;
+    const g = remaining[step];
+    for (const r of allowed.get(g)) {
+      if (used.has(r)) continue;
+      if (enforceNoMutual && fixedAss.get(r) === g) continue;
+      fixedAss.set(g, r);
+      used.add(r);
       if (backtrack(step + 1)) return true;
-      used[recipientIdx] = false;
-      assignment[giverIdx] = -1;
+      used.delete(r);
+      fixedAss.delete(g);
     }
     return false;
   }
 
-  if (!backtrack(0)) {
-    throw new Error("Не удалось распределить участников с текущими ограничениями.");
+  return backtrack(0);
+}
+
+function pickRandomValidTargetFor(giverId, fixedByGiverId, participants = PARTICIPANTS, forbiddenPairs = FORBIDDEN_PAIRS) {
+  const n = participants.length;
+  const { indexById, forbidden } = buildForbiddenSets(participants, forbiddenPairs);
+  const giverIdx = indexById.get(giverId);
+  if (giverIdx === undefined) {
+    throw new Error("Участник не найден в списке.");
   }
 
-  return assignment.map((recipientIdx, giverIdx) => ({
-    giver: participants[giverIdx],
-    recipient: participants[recipientIdx]
-  }));
+  const enforceNoMutual = n >= 3;
+  const usedIds = new Set(Object.values(fixedByGiverId || {}));
+  const validCandidates = [];
+
+  for (let r = 0; r < n; r++) {
+    const cand = participants[r];
+    if (forbidden[giverIdx].has(r)) continue;
+    if (usedIds.has(cand.id)) continue;
+    if (enforceNoMutual && fixedByGiverId[cand.id] === giverId) continue;
+
+    const testFixed = { ...fixedByGiverId, [giverId]: cand.id };
+    if (canCompletePairs(participants, forbiddenPairs, testFixed)) {
+      validCandidates.push(cand);
+    }
+  }
+
+  if (validCandidates.length === 0) {
+    throw new Error("Не осталось подходящих вариантов без нарушения правил. Попроси админа перемешать заново.");
+  }
+
+  return validCandidates[randomInt(validCandidates.length)];
 }
 
 /* ---------------- Auto-Sync Roster & Init ---------------- */
@@ -832,7 +866,7 @@ async function computeRosterSignature() {
   const pairsPart = FORBIDDEN_PAIRS.map(([a, b]) => [a, b].sort().join("-"))
     .sort()
     .join(",");
-  return sha256Hex(`${peoplePart}##${pairsPart}`);
+  return sha256Hex(`v4-live##${peoplePart}##${pairsPart}`);
 }
 
 function withTimeout(promise, ms = 12000, message = "Превышено время ожидания ответа от Firebase (проверь интернет или VPN).") {
@@ -869,7 +903,6 @@ async function ensureGameInitialized(forceReshuffle = false) {
         return;
       }
 
-      const pairs = computeBijectionPairs(PARTICIPANTS);
       const gameVersion = randomToken(10);
       const roomPayload = {
         title: DEFAULT_TITLE,
@@ -883,8 +916,8 @@ async function ensureGameInitialized(forceReshuffle = false) {
       tx.set(roomRef, roomPayload);
       createdRoomData = { id: GAME_DOC_ID, ...roomPayload };
 
-      for (let i = 0; i < pairs.length; i++) {
-        const { giver, recipient } = pairs[i];
+      for (let i = 0; i < PARTICIPANTS.length; i++) {
+        const giver = PARTICIPANTS[i];
         tx.set(doc(db, "rooms", GAME_DOC_ID, "participants", giver.id), {
           name: giver.name,
           order: i,
@@ -892,8 +925,8 @@ async function ensureGameInitialized(forceReshuffle = false) {
           claimedAt: null
         });
         tx.set(doc(db, "rooms", GAME_DOC_ID, "assignments", giver.id), {
-          targetId: recipient.id,
-          targetName: recipient.name,
+          targetId: null,
+          targetName: null,
           gameVersion
         });
       }
@@ -1339,44 +1372,76 @@ async function startSpinForPerson(person) {
   }
 
   try {
+    let chosenTarget = null;
+    let currentGameVersion = state.room?.gameVersion || "";
+
     await withTimeout(
       runTransaction(db, async (tx) => {
-        const pRef = doc(db, "rooms", GAME_DOC_ID, "participants", person.id);
-        const snap = await tx.get(pRef);
-        if (!snap.exists()) throw new Error("Участник не найден.");
-        if (snap.data().claimed) {
+        const roomRef = doc(db, "rooms", GAME_DOC_ID);
+        const roomSnap = await tx.get(roomRef);
+        const partRefs = PARTICIPANTS.map((p) =>
+          doc(db, "rooms", GAME_DOC_ID, "participants", p.id)
+        );
+        const assignRefs = PARTICIPANTS.map((p) =>
+          doc(db, "rooms", GAME_DOC_ID, "assignments", p.id)
+        );
+
+        const partSnaps = await Promise.all(partRefs.map((ref) => tx.get(ref)));
+        const assignSnaps = await Promise.all(assignRefs.map((ref) => tx.get(ref)));
+
+        if (roomSnap.exists() && roomSnap.data().gameVersion) {
+          currentGameVersion = roomSnap.data().gameVersion;
+        }
+
+        const myIdx = PARTICIPANTS.findIndex((p) => p.id === person.id);
+        if (myIdx === -1) throw new Error("Участник не найден.");
+        const mySnap = partSnaps[myIdx];
+        if (!mySnap.exists()) throw new Error("Участник не найден в базе.");
+        if (mySnap.data().claimed) {
           throw new Error("Это имя только что уже открыли! Выбери своё.");
         }
-        tx.update(pRef, {
+
+        const fixedMap = {};
+        for (let i = 0; i < PARTICIPANTS.length; i++) {
+          const pData = partSnaps[i].exists() ? partSnaps[i].data() : null;
+          const aData = assignSnaps[i].exists() ? assignSnaps[i].data() : null;
+          if (pData?.claimed && aData?.targetId) {
+            fixedMap[PARTICIPANTS[i].id] = aData.targetId;
+          }
+        }
+
+        chosenTarget = pickRandomValidTargetFor(person.id, fixedMap);
+
+        tx.update(partRefs[myIdx], {
           claimed: true,
           claimedAt: serverTimestamp()
+        });
+        tx.set(assignRefs[myIdx], {
+          targetId: chosenTarget.id,
+          targetName: chosenTarget.name,
+          gameVersion: currentGameVersion
         });
       }),
       12000
     );
 
-    const assignSnap = await withTimeout(
-      getDoc(doc(db, "rooms", GAME_DOC_ID, "assignments", person.id)),
-      12000
-    );
-    if (!assignSnap.exists()) {
-      throw new Error("Пара не найдена.");
-    }
-
-    const assignData = assignSnap.data();
     const roster = getRosterList();
     const targetPerson =
-      roster.find((p) => p.id === assignData.targetId) || {
-        id: assignData.targetId,
-        name: assignData.targetName,
-        photo: "",
-        music: ""
+      roster.find((p) => p.id === chosenTarget.id) || {
+        id: chosenTarget.id,
+        name: chosenTarget.name,
+        title: chosenTarget.title || "",
+        boom: chosenTarget.boom || "",
+        specialStyle: chosenTarget.specialStyle || "",
+        photo: chosenTarget.photo || "",
+        photoPos: chosenTarget.photoPos || "center 25%",
+        music: chosenTarget.music || ""
       };
 
     setSavedClaim({
       participantId: person.id,
       participantName: person.name,
-      gameVersion: state.room?.gameVersion || assignData.gameVersion || ""
+      gameVersion: currentGameVersion
     });
 
     state.screen = "spinning";
@@ -2018,41 +2083,73 @@ function renderAdminScreen() {
       const id = btn.getAttribute("data-unclaim-id");
       const p = roster.find((x) => x.id === id);
       if (!p) return;
-      if (!confirm(`Сбросить отметку для «${p.name}»?`)) return;
+
+      if (btn.dataset.armed !== "1") {
+        btn.dataset.armed = "1";
+        btn.textContent = "Точно сбросить?";
+        setTimeout(() => {
+          if (btn.isConnected) {
+            btn.dataset.armed = "0";
+            btn.textContent = "↺ Сбросить";
+          }
+        }, 3500);
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = "Сбрасываем...";
       try {
-        await withTimeout(
-          updateDoc(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
-            claimed: false,
-            claimedAt: null
-          }),
-          12000
-        );
+        const batch = writeBatch(db);
+        batch.update(doc(db, "rooms", GAME_DOC_ID, "participants", id), {
+          claimed: false,
+          claimedAt: null
+        });
+        batch.set(doc(db, "rooms", GAME_DOC_ID, "assignments", id), {
+          targetId: null,
+          targetName: null,
+          gameVersion: state.room?.gameVersion || ""
+        });
+        await withTimeout(batch.commit(), 12000);
         if (getSavedClaim()?.participantId === id) {
           setSavedClaim(null);
         }
-        showToast(`Отметка для ${p.name} сброшена.`);
+        showToast(`Отметка для ${p.name} сброшена — при новом броске выпадет случайный человек.`);
       } catch (err) {
         console.error(err);
         showToast(formatError(err), true);
+        btn.disabled = false;
+        btn.textContent = "↺ Сбросить";
       }
     });
   });
 
   document.getElementById("adm-reshuffle-btn").addEventListener("click", async () => {
-    if (!confirm("Перемешать всех заново? Старые пары и отметки сбросятся.")) return;
     const btn = document.getElementById("adm-reshuffle-btn");
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.textContent = "⚠️ Нажми ещё раз, чтобы сбросить все пары!";
+      setTimeout(() => {
+        if (btn.isConnected && !btn.disabled) {
+          btn.dataset.armed = "0";
+          btn.textContent = "🎲 Перемешать всех заново";
+        }
+      }, 4000);
+      return;
+    }
+
     btn.disabled = true;
-    btn.textContent = "Перемешиваем...";
+    btn.textContent = "Сбрасываем и перемешиваем...";
     try {
       await ensureGameInitialized(true);
       setSavedClaim(null);
-      showToast("Все перемешаны заново!");
+      showToast("Все 8 участников сброшены и готовы к случайному розыгрышу!");
     } catch (err) {
       console.error(err);
       showToast(formatError(err), true);
     } finally {
       if (btn) {
         btn.disabled = false;
+        btn.dataset.armed = "0";
         btn.textContent = "🎲 Перемешать всех заново";
       }
     }
